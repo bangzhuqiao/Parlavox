@@ -1,0 +1,615 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		AA0001000000000000000002 /* BilingualCaptionApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0001000000000000000001 /* BilingualCaptionApp.swift */; };
+		AA0002000000000000000002 /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0002000000000000000001 /* AppDelegate.swift */; };
+		AA0010000000000000000002 /* AudioCaptureManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0010000000000000000001 /* AudioCaptureManager.swift */; };
+		AA0011000000000000000002 /* AudioBuffer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0011000000000000000001 /* AudioBuffer.swift */; };
+		AA0012000000000000000002 /* NoiseReducer.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0012000000000000000001 /* NoiseReducer.swift */; };
+		AA0020000000000000000002 /* ASREngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0020000000000000000001 /* ASREngine.swift */; };
+		AA0021000000000000000002 /* SpeechAnalyzerEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0021000000000000000001 /* SpeechAnalyzerEngine.swift */; };
+		AA0022000000000000000002 /* WhisperKitEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0022000000000000000001 /* WhisperKitEngine.swift */; };
+		AA0023000000000000000002 /* ASREngineManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0023000000000000000001 /* ASREngineManager.swift */; };
+		AA0030000000000000000002 /* TranslationEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0030000000000000000001 /* TranslationEngine.swift */; };
+		AA0031000000000000000002 /* LlamaCppEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0031000000000000000001 /* LlamaCppEngine.swift */; };
+		AA0032000000000000000002 /* TranslationQueue.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0032000000000000000001 /* TranslationQueue.swift */; };
+		AA0040000000000000000002 /* MainWindowView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0040000000000000000001 /* MainWindowView.swift */; };
+		AA0041000000000000000002 /* SubtitleScrollView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0041000000000000000001 /* SubtitleScrollView.swift */; };
+		AA0042000000000000000002 /* ControlPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0042000000000000000001 /* ControlPanel.swift */; };
+		AA0050000000000000000002 /* FloatingSubtitlePanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0050000000000000000001 /* FloatingSubtitlePanel.swift */; };
+		AA0051000000000000000002 /* FloatingSubtitleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0051000000000000000001 /* FloatingSubtitleView.swift */; };
+		AA0060000000000000000002 /* SettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0060000000000000000001 /* SettingsView.swift */; };
+		AA0070000000000000000002 /* TranscriptSegment.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0070000000000000000001 /* TranscriptSegment.swift */; };
+		AA0071000000000000000002 /* Session.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0071000000000000000001 /* Session.swift */; };
+		AA0072000000000000000002 /* SessionStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0072000000000000000001 /* SessionStore.swift */; };
+		AA0080000000000000000002 /* NetworkGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0080000000000000000001 /* NetworkGate.swift */; };
+		AA0090000000000000000002 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = AA0090000000000000000001 /* Assets.xcassets */; };
+		AA0100000000000000000002 /* BilingualCaptionTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0100000000000000000001 /* BilingualCaptionTests.swift */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		AA0001000000000000000001 /* BilingualCaptionApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BilingualCaptionApp.swift; sourceTree = "<group>"; };
+		AA0002000000000000000001 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
+		AA0010000000000000000001 /* AudioCaptureManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioCaptureManager.swift; sourceTree = "<group>"; };
+		AA0011000000000000000001 /* AudioBuffer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioBuffer.swift; sourceTree = "<group>"; };
+		AA0012000000000000000001 /* NoiseReducer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoiseReducer.swift; sourceTree = "<group>"; };
+		AA0020000000000000000001 /* ASREngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASREngine.swift; sourceTree = "<group>"; };
+		AA0021000000000000000001 /* SpeechAnalyzerEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SpeechAnalyzerEngine.swift; sourceTree = "<group>"; };
+		AA0022000000000000000001 /* WhisperKitEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WhisperKitEngine.swift; sourceTree = "<group>"; };
+		AA0023000000000000000001 /* ASREngineManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ASREngineManager.swift; sourceTree = "<group>"; };
+		AA0030000000000000000001 /* TranslationEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationEngine.swift; sourceTree = "<group>"; };
+		AA0031000000000000000001 /* LlamaCppEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LlamaCppEngine.swift; sourceTree = "<group>"; };
+		AA0032000000000000000001 /* TranslationQueue.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranslationQueue.swift; sourceTree = "<group>"; };
+		AA0040000000000000000001 /* MainWindowView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainWindowView.swift; sourceTree = "<group>"; };
+		AA0041000000000000000001 /* SubtitleScrollView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SubtitleScrollView.swift; sourceTree = "<group>"; };
+		AA0042000000000000000001 /* ControlPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ControlPanel.swift; sourceTree = "<group>"; };
+		AA0050000000000000000001 /* FloatingSubtitlePanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingSubtitlePanel.swift; sourceTree = "<group>"; };
+		AA0051000000000000000001 /* FloatingSubtitleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FloatingSubtitleView.swift; sourceTree = "<group>"; };
+		AA0060000000000000000001 /* SettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsView.swift; sourceTree = "<group>"; };
+		AA0070000000000000000001 /* TranscriptSegment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TranscriptSegment.swift; sourceTree = "<group>"; };
+		AA0071000000000000000001 /* Session.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Session.swift; sourceTree = "<group>"; };
+		AA0072000000000000000001 /* SessionStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SessionStore.swift; sourceTree = "<group>"; };
+		AA0080000000000000000001 /* NetworkGate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NetworkGate.swift; sourceTree = "<group>"; };
+		AA0090000000000000000001 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		AA0091000000000000000001 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		AA0100000000000000000001 /* BilingualCaptionTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BilingualCaptionTests.swift; sourceTree = "<group>"; };
+		AABB000000000000000BB001 /* BilingualCaption.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "双语字幕助手.app"; sourceTree = BUILT_PRODUCTS_DIR; };
+		AABB000000000000000BB002 /* BilingualCaptionTests.xctest */ = {isa = PBXFileReference; explicitFileType = wrapper.cfbundle; includeInIndex = 0; path = BilingualCaptionTests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		AABB000000000000009F0010 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AABB000000000000009F0020 /* Frameworks (Tests) */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AABB000000000000001G0000 /* Root */ = {
+			isa = PBXGroup;
+			children = (
+				AABB000000000000001G0001 /* BilingualCaption */,
+				AABB000000000000001G0009 /* BilingualCaptionTests */,
+				AABB000000000000001G00FF /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G00FF /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				AABB000000000000000BB001 /* BilingualCaption.app */,
+				AABB000000000000000BB002 /* BilingualCaptionTests.xctest */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0001 /* BilingualCaption */ = {
+			isa = PBXGroup;
+			children = (
+				AABB000000000000001G0002 /* App */,
+				AABB000000000000001G0003 /* Audio */,
+				AABB000000000000001G0004 /* ASR */,
+				AABB000000000000001G0005 /* Translation */,
+				AABB000000000000001G0006 /* UI */,
+				AABB000000000000001G0007 /* Models */,
+				AABB000000000000001G0008 /* Network */,
+				AABB000000000000001G000R /* Resources */,
+			);
+			path = BilingualCaption;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0002 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				AA0001000000000000000001 /* BilingualCaptionApp.swift */,
+				AA0002000000000000000001 /* AppDelegate.swift */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0003 /* Audio */ = {
+			isa = PBXGroup;
+			children = (
+				AA0010000000000000000001 /* AudioCaptureManager.swift */,
+				AA0011000000000000000001 /* AudioBuffer.swift */,
+				AA0012000000000000000001 /* NoiseReducer.swift */,
+			);
+			path = Audio;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0004 /* ASR */ = {
+			isa = PBXGroup;
+			children = (
+				AA0020000000000000000001 /* ASREngine.swift */,
+				AA0021000000000000000001 /* SpeechAnalyzerEngine.swift */,
+				AA0022000000000000000001 /* WhisperKitEngine.swift */,
+				AA0023000000000000000001 /* ASREngineManager.swift */,
+			);
+			path = ASR;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0005 /* Translation */ = {
+			isa = PBXGroup;
+			children = (
+				AA0030000000000000000001 /* TranslationEngine.swift */,
+				AA0031000000000000000001 /* LlamaCppEngine.swift */,
+				AA0032000000000000000001 /* TranslationQueue.swift */,
+			);
+			path = Translation;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0006 /* UI */ = {
+			isa = PBXGroup;
+			children = (
+				AABB000000000000001G0006A /* MainWindow */,
+				AABB000000000000001G0006B /* FloatingPanel */,
+				AABB000000000000001G0006C /* Settings */,
+			);
+			path = UI;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0006A /* MainWindow */ = {
+			isa = PBXGroup;
+			children = (
+				AA0040000000000000000001 /* MainWindowView.swift */,
+				AA0041000000000000000001 /* SubtitleScrollView.swift */,
+				AA0042000000000000000001 /* ControlPanel.swift */,
+			);
+			path = MainWindow;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0006B /* FloatingPanel */ = {
+			isa = PBXGroup;
+			children = (
+				AA0050000000000000000001 /* FloatingSubtitlePanel.swift */,
+				AA0051000000000000000001 /* FloatingSubtitleView.swift */,
+			);
+			path = FloatingPanel;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0006C /* Settings */ = {
+			isa = PBXGroup;
+			children = (
+				AA0060000000000000000001 /* SettingsView.swift */,
+			);
+			path = Settings;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0007 /* Models */ = {
+			isa = PBXGroup;
+			children = (
+				AA0070000000000000000001 /* TranscriptSegment.swift */,
+				AA0071000000000000000001 /* Session.swift */,
+				AA0072000000000000000001 /* SessionStore.swift */,
+			);
+			path = Models;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0008 /* Network */ = {
+			isa = PBXGroup;
+			children = (
+				AA0080000000000000000001 /* NetworkGate.swift */,
+			);
+			path = Network;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G000R /* Resources */ = {
+			isa = PBXGroup;
+			children = (
+				AA0090000000000000000001 /* Assets.xcassets */,
+				AA0091000000000000000001 /* Info.plist */,
+			);
+			path = Resources;
+			sourceTree = "<group>";
+		};
+		AABB000000000000001G0009 /* BilingualCaptionTests */ = {
+			isa = PBXGroup;
+			children = (
+				AA0100000000000000000001 /* BilingualCaptionTests.swift */,
+			);
+			path = BilingualCaptionTests;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		AABB000000000000005T0001 /* BilingualCaption */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AABB000000000000006C0001 /* Build configuration list for PBXNativeTarget "BilingualCaption" */;
+			buildPhases = (
+				AABB000000000000009S0001 /* Sources */,
+				AABB000000000000009F0010 /* Frameworks */,
+				AABB000000000000009R0001 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = BilingualCaption;
+			productName = BilingualCaption;
+			productReference = AABB000000000000000BB001 /* BilingualCaption.app */;
+			productType = "com.apple.product-type.application";
+		};
+		AABB000000000000005T0002 /* BilingualCaptionTests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = AABB000000000000006C0002 /* Build configuration list for PBXNativeTarget "BilingualCaptionTests" */;
+			buildPhases = (
+				AABB000000000000009S0002 /* Sources */,
+				AABB000000000000009F0020 /* Frameworks (Tests) */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				AABB000000000000005D0001 /* PBXTargetDependency */,
+			);
+			name = BilingualCaptionTests;
+			productName = BilingualCaptionTests;
+			productReference = AABB000000000000000BB002 /* BilingualCaptionTests.xctest */;
+			productType = "com.apple.product-type.bundle.unit-test";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		AABB000000000000000P0001 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					AABB000000000000005T0001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+					AABB000000000000005T0002 = {
+						CreatedOnToolsVersion = 16.0;
+						TestTargetID = AABB000000000000005T0001;
+					};
+				};
+			};
+			buildConfigurationList = AABB000000000000006C0000 /* Build configuration list for PBXProject "BilingualCaption" */;
+			compatibilityVersion = "Xcode 15.0";
+			developmentRegion = zh-Hans;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				"zh-Hans",
+				Base,
+			);
+			mainGroup = AABB000000000000001G0000 /* Root */;
+			packageReferences = (
+			);
+			productRefGroup = AABB000000000000001G00FF /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				AABB000000000000005T0001 /* BilingualCaption */,
+				AABB000000000000005T0002 /* BilingualCaptionTests */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		AABB000000000000009R0001 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0090000000000000000002 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		AABB000000000000009S0001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0001000000000000000002 /* BilingualCaptionApp.swift in Sources */,
+				AA0002000000000000000002 /* AppDelegate.swift in Sources */,
+				AA0010000000000000000002 /* AudioCaptureManager.swift in Sources */,
+				AA0011000000000000000002 /* AudioBuffer.swift in Sources */,
+				AA0012000000000000000002 /* NoiseReducer.swift in Sources */,
+				AA0020000000000000000002 /* ASREngine.swift in Sources */,
+				AA0021000000000000000002 /* SpeechAnalyzerEngine.swift in Sources */,
+				AA0022000000000000000002 /* WhisperKitEngine.swift in Sources */,
+				AA0023000000000000000002 /* ASREngineManager.swift in Sources */,
+				AA0030000000000000000002 /* TranslationEngine.swift in Sources */,
+				AA0031000000000000000002 /* LlamaCppEngine.swift in Sources */,
+				AA0032000000000000000002 /* TranslationQueue.swift in Sources */,
+				AA0040000000000000000002 /* MainWindowView.swift in Sources */,
+				AA0041000000000000000002 /* SubtitleScrollView.swift in Sources */,
+				AA0042000000000000000002 /* ControlPanel.swift in Sources */,
+				AA0050000000000000000002 /* FloatingSubtitlePanel.swift in Sources */,
+				AA0051000000000000000002 /* FloatingSubtitleView.swift in Sources */,
+				AA0060000000000000000002 /* SettingsView.swift in Sources */,
+				AA0070000000000000000002 /* TranscriptSegment.swift in Sources */,
+				AA0071000000000000000002 /* Session.swift in Sources */,
+				AA0072000000000000000002 /* SessionStore.swift in Sources */,
+				AA0080000000000000000002 /* NetworkGate.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		AABB000000000000009S0002 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				AA0100000000000000000002 /* BilingualCaptionTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		AABB000000000000005D0001 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = AABB000000000000005T0001 /* BilingualCaption */;
+			targetProxy = AABB000000000000005P0001 /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXContainerItemProxy section */
+		AABB000000000000005P0001 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = AABB000000000000000P0001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = AABB000000000000005T0001;
+			remoteInfo = BilingualCaption;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin XCBuildConfiguration section */
+		AABB000000000000006B0001 /* Debug (Project) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"DEBUG=1",
+					"$(inherited)",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AABB000000000000006B0002 /* Release (Project) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++20";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu17;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		AABB000000000000006B0003 /* Debug (App) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				ENABLE_PREVIEWS = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BilingualCaption/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bilingual.caption";
+				PRODUCT_NAME = "双语字幕助手";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Debug;
+		};
+		AABB000000000000006B0004 /* Release (App) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
+				CODE_SIGN_ENTITLEMENTS = "";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				ENABLE_HARDENED_RUNTIME = YES;
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = BilingualCaption/Resources/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/../Frameworks",
+				);
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bilingual.caption";
+				PRODUCT_NAME = "双语字幕助手";
+				PROVISIONING_PROFILE_SPECIFIER = "";
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 6.0;
+			};
+			name = Release;
+		};
+		AABB000000000000006B0005 /* Debug (Tests) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bilingual.caption.tests";
+				PRODUCT_NAME = BilingualCaptionTests;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/双语字幕助手.app/Contents/MacOS/双语字幕助手";
+			};
+			name = Debug;
+		};
+		AABB000000000000006B0006 /* Release (Tests) */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				CURRENT_PROJECT_VERSION = 1;
+				GENERATE_INFOPLIST_FILE = YES;
+				MACOSX_DEPLOYMENT_TARGET = 15.0;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = "com.bilingual.caption.tests";
+				PRODUCT_NAME = BilingualCaptionTests;
+				SWIFT_VERSION = 6.0;
+				TEST_HOST = "$(BUILT_PRODUCTS_DIR)/双语字幕助手.app/Contents/MacOS/双语字幕助手";
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		AABB000000000000006C0000 /* Build configuration list for PBXProject "BilingualCaption" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AABB000000000000006B0001 /* Debug */,
+				AABB000000000000006B0002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AABB000000000000006C0001 /* Build configuration list for PBXNativeTarget "BilingualCaption" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AABB000000000000006B0003 /* Debug */,
+				AABB000000000000006B0004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		AABB000000000000006C0002 /* Build configuration list for PBXNativeTarget "BilingualCaptionTests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				AABB000000000000006B0005 /* Debug */,
+				AABB000000000000006B0006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+
+	};
+	rootObject = AABB000000000000000P0001 /* Project object */;
+}

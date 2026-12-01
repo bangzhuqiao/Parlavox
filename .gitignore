@@ -1,0 +1,51 @@
+# ── 编译产物 ──
+.build/
+*.o
+*.d
+DerivedData/
+
+# ── Xcode ──
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcworkspace/xcshareddata/WorkspaceSettings.xcsettings
+xcuserdata/
+
+# ── macOS ──
+.DS_Store
+.AppleDouble
+.LSOverride
+*.swp
+
+# ── 打包产物（DMG 较大，不入库；用 CI 或本地构建）──
+dist/
+
+# ── AI 模型文件（几百MB到几GB，不入库）──
+*.gguf
+*.mlmodelc
+*.mlpackage
+*.bin
+*.safetensors
+
+# ── Python 环境 ──
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+venv/
+.venv/
+
+# ── 敏感数据 ──
+*.env
+secrets.json
+*.key
+
+# ── 用户数据（录音/笔记不入库）──
+# ~/Library/Application Support/BilingualCaption/ 是运行时数据，不在工程目录里
+
+# ── SPM 缓存（可重新解析）──
+.swiftpm/
+Package.resolved  # 保留此注释：可选择 track 以锁定依赖版本
+
+# ── 测试输出 ──
+/tmp/test_*.swift
+/tmp/test_*

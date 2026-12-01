@@ -1,0 +1,207 @@
+import Foundation
+import AppKit
+
+@MainActor
+final class NotesManager: ObservableObject {
+    static let shared = NotesManager()
+
+    @Published var folders: [NoteFolder] = []
+    @Published var notes: [AppNote] = []
+    @Published var selectedFolderId: UUID? = NoteFolder.meetingsId
+    @Published var selectedNoteId: UUID? = nil
+
+    private let baseDir: URL
+    private let foldersFile: URL
+
+    var notesInSelectedFolder: [AppNote] {
+        notes.filter { $0.folderId == selectedFolderId }.sorted { $0.date > $1.date }
+    }
+
+    var folderTree: [(folder: NoteFolder, subfolders: [NoteFolder])] {
+        let top = folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }
+        return top.map { parent in
+            let children = folders.filter { $0.parentId == parent.id }.sorted { $0.sortOrder < $1.sortOrder }
+            return (folder: parent, subfolders: children)
+        }
+    }
+
+    var selectedNote: AppNote? {
+        guard let id = selectedNoteId else { return nil }
+        return notes.first { $0.id == id }
+    }
+
+    private init() {
+        baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("BilingualCaption/notes")
+        foldersFile = baseDir.appendingPathComponent("folders.json")
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        loadFolders()
+        loadAllNotes()
+    }
+
+    // MARK: - Auto-create note from recording
+
+    @discardableResult
+    func createNoteFromRecording(
+        segments: [TranscriptSegment],
+        durationSeconds: Int,
+        languageMode: String,
+        sessionPath: String? = nil,
+        folderId: UUID? = nil
+    ) -> AppNote {
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        let title = "会议记录 \(fmt.string(from: Date()))"
+
+        let noteSegs = segments
+            .filter { $0.type == .final && !$0.originalText.isEmpty }
+            .map { seg in
+                NoteSegment(
+                    timestampMs: seg.absoluteStartMs,
+                    speaker: seg.speakerLabel ?? seg.displaySpeaker,
+                    originalText: seg.originalText,
+                    translatedText: seg.translatedText
+                )
+            }
+
+        let note = AppNote(
+            id: UUID(), title: title, date: Date(),
+            folderId: folderId ?? NoteFolder.meetingsId,
+            segments: noteSegs, aiSummary: nil, tags: [],
+            durationSeconds: durationSeconds,
+            languageMode: languageMode, sessionPath: sessionPath
+        )
+        saveNote(note)
+        notes.insert(note, at: 0)
+        selectedFolderId = note.folderId
+        selectedNoteId = note.id
+        return note
+    }
+
+    // MARK: - CRUD
+
+    func saveNote(_ note: AppNote) {
+        let dir = noteDir(for: note.folderId)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(note) {
+            try? data.write(to: dir.appendingPathComponent("\(note.id.uuidString).json"))
+        }
+        try? note.toMarkdown().write(to: dir.appendingPathComponent("\(note.id.uuidString).md"),
+                                    atomically: true, encoding: .utf8)
+    }
+
+    func updateNote(_ note: AppNote) {
+        if let idx = notes.firstIndex(where: { $0.id == note.id }) { notes[idx] = note }
+        saveNote(note)
+    }
+
+    func deleteNote(_ note: AppNote) {
+        notes.removeAll { $0.id == note.id }
+        if selectedNoteId == note.id { selectedNoteId = nil }
+        let dir = noteDir(for: note.folderId)
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(note.id.uuidString).json"))
+        try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(note.id.uuidString).md"))
+    }
+
+    func moveNote(_ note: AppNote, to folderId: UUID?) {
+        var updated = note
+        let oldDir = noteDir(for: note.folderId)
+        updated.folderId = folderId
+        let newDir = noteDir(for: folderId)
+        try? FileManager.default.createDirectory(at: newDir, withIntermediateDirectories: true)
+        for ext in ["json", "md"] {
+            try? FileManager.default.moveItem(
+                at: oldDir.appendingPathComponent("\(note.id.uuidString).\(ext)"),
+                to: newDir.appendingPathComponent("\(note.id.uuidString).\(ext)"))
+        }
+        updateNote(updated)
+    }
+
+    // MARK: - Folder CRUD
+
+    @discardableResult
+    func createFolder(name: String, parentId: UUID? = nil) -> NoteFolder {
+        let folder = NoteFolder(id: UUID(), name: name, parentId: parentId, isDefault: false,
+                                defaultKey: nil, createdAt: Date(), sortOrder: folders.count)
+        folders.append(folder)
+        saveFolders()
+        try? FileManager.default.createDirectory(at: noteDir(forFolderId: folder.id), withIntermediateDirectories: true)
+        return folder
+    }
+
+    func renameFolder(_ folder: NoteFolder, to name: String) {
+        guard !folder.isDefault, let idx = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+        folders[idx].name = name
+        saveFolders()
+    }
+
+    func deleteFolder(_ folder: NoteFolder) {
+        guard !folder.isDefault else { return }
+        for note in notes.filter({ $0.folderId == folder.id }) { moveNote(note, to: NoteFolder.meetingsId) }
+        folders.removeAll { $0.id == folder.id || $0.parentId == folder.id }
+        saveFolders()
+        if selectedFolderId == folder.id { selectedFolderId = NoteFolder.meetingsId }
+    }
+
+    // MARK: - Export
+
+    func exportNote(_ note: AppNote) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(note.title).md"
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            try? note.toMarkdown().write(to: url, atomically: true, encoding: .utf8)
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func exportNotesInFolder(_ folderId: UUID?) {
+        let folderNotes = notes.filter { $0.folderId == folderId }
+        guard !folderNotes.isEmpty else { return }
+        let combined = folderNotes.map { $0.toMarkdown() }.joined(separator: "\n\n---\n\n")
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "笔记导出.md"
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            try? combined.write(to: url, atomically: true, encoding: .utf8)
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - Persistence
+
+    private func noteDir(for folderId: UUID?) -> URL { noteDir(forFolderId: folderId ?? NoteFolder.meetingsId) }
+    private func noteDir(forFolderId id: UUID) -> URL { baseDir.appendingPathComponent(id.uuidString) }
+
+    private func saveFolders() {
+        if let data = try? JSONEncoder().encode(folders) { try? data.write(to: foldersFile) }
+    }
+
+    private func loadFolders() {
+        var userFolders: [NoteFolder] = []
+        if let data = try? Data(contentsOf: foldersFile),
+           let decoded = try? JSONDecoder().decode([NoteFolder].self, from: data) {
+            userFolders = decoded
+        }
+        var all = NoteFolder.defaultFolders
+        for f in userFolders where !NoteFolder.defaultFolders.contains(where: { $0.id == f.id }) { all.append(f) }
+        folders = all
+        for f in NoteFolder.defaultFolders {
+            try? FileManager.default.createDirectory(at: noteDir(forFolderId: f.id), withIntermediateDirectories: true)
+        }
+    }
+
+    private func loadAllNotes() {
+        var all: [AppNote] = []
+        for folder in folders {
+            let dir = noteDir(forFolderId: folder.id)
+            guard let files = try? FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for file in files where file.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: file),
+                      let note = try? JSONDecoder().decode(AppNote.self, from: data) else { continue }
+                all.append(note)
+            }
+        }
+        notes = all.sorted { $0.date > $1.date }
+    }
+}
