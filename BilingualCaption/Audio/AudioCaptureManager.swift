@@ -66,9 +66,8 @@ final class AudioCaptureManager: ObservableObject {
         recordingStartDate = Date()
         let startMs = recordingStartMs
 
-        // Sync current language mode to ASR manager
-        let mode = asrManager?.currentLanguageMode
-        try await asrManager?.start(recordingStartMs: startMs, mode: mode)
+        let meetingMode = asrManager?.currentMeetingMode ?? .english
+        try await asrManager?.start(recordingStartMs: startMs, meetingMode: meetingMode)
 
         inputNode.installTap(onBus: 0, bufferSize: tapBufferSize, format: inputFormat) { [weak self] buffer, time in
             guard let self else { return }

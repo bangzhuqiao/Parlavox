@@ -2,10 +2,67 @@ import Foundation
 import AVFoundation
 import Combine
 
+// MARK: - Meeting Mode（3 固定场景）
+
+enum MeetingMode: String, CaseIterable, Identifiable {
+    case chinese   = "chinese"    // 中文会议
+    case bilingual = "bilingual"  // 中英会议
+    case english   = "english"    // 英文会议
+
+    var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .chinese:   return "中文会议"
+        case .bilingual: return "中英会议"
+        case .english:   return "英文会议"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .chinese:   return "text.bubble"
+        case .bilingual: return "text.bubble.2"
+        case .english:   return "globe"
+        }
+    }
+
+    // WhisperKit language hint
+    var asrLanguage: String {
+        switch self {
+        case .chinese:   return "zh"
+        case .bilingual: return ""   // auto-detect per segment
+        case .english:   return "en"
+        }
+    }
+
+    // SFSpeechRecognizer locale for partial preview
+    var sfLocale: String {
+        switch self {
+        case .chinese:   return "zh-CN"
+        case .bilingual: return "zh-CN"
+        case .english:   return "en-US"
+        }
+    }
+
+    // Only English meeting mode calls Ollama for translation
+    var needsTranslation: Bool { self == .english }
+
+    // Map to legacy LanguageMode for compatibility
+    var languageMode: LanguageMode {
+        switch self {
+        case .chinese:   return .chinesePrimary
+        case .bilingual: return .bilingual
+        case .english:   return .englishPrimary
+        }
+    }
+}
+
 @MainActor
 final class ASREngineManager: ObservableObject {
     @Published var segments: [TranscriptSegment] = []
     @Published var currentLanguageMode: LanguageMode = .auto
+    @Published var currentMeetingMode: MeetingMode = .english  // 当前录音模式
     @Published var isDetectingLanguage = false
 
     // 实时调试日志（显示在 App 内调试面板）
@@ -51,13 +108,8 @@ final class ASREngineManager: ObservableObject {
     // Static flag so SettingsView can check without @EnvironmentObject
     static var isWhisperActive: Bool = false
 
-    private func makeSFEngine(mode: LanguageMode) -> SpeechAnalyzerEngine {
-        let locale: Locale
-        switch mode {
-        case .chinesePrimary, .bilingual: locale = Locale(identifier: "zh-CN")
-        case .auto: locale = Locale(identifier: "zh-CN")  // P1-3: auto 默认 zh-CN，避免中文场景永久卡英文
-        default: locale = Locale(identifier: "en-US")
-        }
+    private func makeSFEngine(meetingMode: MeetingMode) -> SpeechAnalyzerEngine {
+        let locale = Locale(identifier: meetingMode.sfLocale)
         log("创建 partial 引擎: SFSpeechRecognizer[\(locale.identifier)]")
         let engine = SpeechAnalyzerEngine(locale: locale, channel: .local,
                                           recordingStartMs: recordingStartMs)
@@ -82,17 +134,11 @@ final class ASREngineManager: ObservableObject {
         return engine
     }
 
-    private func makeWhisperEngine(mode: LanguageMode) -> WhisperKitEngine {
-        let lang: String
-        switch mode {
-        case .chinesePrimary: lang = "zh"
-        case .englishPrimary: lang = "en"
-        default: lang = ""  // 空 = 自动检测
-        }
-        // P1-4: 读取用户在设置页选择的模型，不再硬编码
+    private func makeWhisperEngine(meetingMode: MeetingMode) -> WhisperKitEngine {
+        let lang = meetingMode.asrLanguage
         let modelId = UserDefaults.standard.string(forKey: "whisperModelId")
             ?? "openai_whisper-large-v3_turbo"
-        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId)")
+        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId), mode=\(meetingMode.displayName)")
         let engine = WhisperKitEngine(
             modelName: modelId,
             language: lang,
@@ -110,27 +156,18 @@ final class ASREngineManager: ObservableObject {
         return engine
     }
 
-    // 保留兼容旧调用（switchLanguageMode 用）
-    private func makeEngine(mode: LanguageMode) -> SpeechAnalyzerEngine {
-        makeSFEngine(mode: mode)
-    }
-
     func switchLanguageMode(_ mode: LanguageMode) {
         currentLanguageMode = mode
-        isDetectingLanguage = (mode == .auto)
         languageDetectionBuffer = []
-        log("切换模式: \(mode.rawValue), isRecording=\(isRecording)")
+        log("切换 LanguageMode: \(mode.rawValue), isRecording=\(isRecording)")
         guard isRecording else { return }
         let oldEngine = partialEngine
-        Task {
-            await oldEngine?.stop()
-        }
-        let newEngine = makeEngine(mode: mode)
+        Task { await oldEngine?.stop() }
+        let newEngine = makeSFEngine(meetingMode: currentMeetingMode)
         partialEngine = newEngine
         Task {
             do {
                 try await newEngine.start()
-                log("引擎重启成功: \(mode.rawValue)")
             } catch {
                 log("引擎重启失败: \(error.localizedDescription)")
             }
@@ -139,8 +176,9 @@ final class ASREngineManager: ObservableObject {
 
     // MARK: - Lifecycle
 
-    func start(recordingStartMs: Int64, mode: LanguageMode? = nil) async throws {
-        if let mode { currentLanguageMode = mode }
+    func start(recordingStartMs: Int64, meetingMode: MeetingMode) async throws {
+        currentMeetingMode = meetingMode
+        currentLanguageMode = meetingMode.languageMode
         self.recordingStartMs = recordingStartMs
         self.isRecording = true
         segments = []
@@ -149,27 +187,25 @@ final class ASREngineManager: ObservableObject {
         currentSpeakerIndex = 0
         currentSpeaker = speakerNames[0]
         languageDetectionBuffer = []
-        isDetectingLanguage = (currentLanguageMode == .auto)
+        isDetectingLanguage = false   // 3模式不再需要自动语言探测
         debugLog = []
 
-        log("开始录制，模式: \(currentLanguageMode.rawValue)")
-        // 注意：不重置 whisperLoaded！保留预热的 WhisperKit 实例，避免每次录音重新编译 CoreML（30s）
+        log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
 
-        // SFSpeechRecognizer：partial 实时预览（每次重建确保新鲜的 recognition task）
-        let sf = makeSFEngine(mode: currentLanguageMode)
+        // SFSpeechRecognizer：partial 实时预览
+        let sf = makeSFEngine(meetingMode: meetingMode)
         sfEngine = sf
         partialEngine = sf
         do {
             try await sf.start()
-            log("SFSpeechRecognizer 启动 ✅（partial 预览）")
+            log("SFSpeechRecognizer[\(meetingMode.sfLocale)] 启动 ✅")
         } catch {
             log("SFSpeechRecognizer 失败: \(error.localizedDescription)")
         }
 
         // WhisperKit：复用已加载的实例，只在未加载时才启动新实例
         if whisperLoaded, let existingWk = whisperEngine {
-            log("WhisperKit 已预热，直接使用 ✅（无需重新加载 CoreML）")
-            // P1 fix: 清除上次录音残留音频，重置帧计数器，否则时间戳会继续从上次录音累积
+            log("WhisperKit 已预热，直接使用 ✅")
             existingWk.beginSession()
             existingWk.setResultHandler { [weak self] result in
                 Task { @MainActor in
@@ -178,10 +214,9 @@ final class ASREngineManager: ObservableObject {
                 }
             }
         } else {
-            // 未加载：后台加载（首次或预热失败）
             Task {
                 do {
-                    let wk = makeWhisperEngine(mode: currentLanguageMode)
+                    let wk = makeWhisperEngine(meetingMode: meetingMode)
                     self.whisperEngine = wk
                     self.log("WhisperKit 首次加载中（CoreML 编译约 30-60s，只需一次）")
                     try await wk.start()
@@ -189,18 +224,23 @@ final class ASREngineManager: ObservableObject {
                     ASREngineManager.isWhisperActive = true
                     self.log("WhisperKit ✅ 加载完成")
                 } catch {
-                    self.log("WhiskerKit 加载失败: \(error.localizedDescription)，SF 兜底")
+                    self.log("WhisperKit 加载失败: \(error.localizedDescription)，SF 兜底")
                 }
             }
         }
 
-        // Ollama 翻译检测
-        Task {
-            let available = await translator.checkAvailability()
-            await MainActor.run {
-                self.translationEnabled = available
-                self.log("Ollama \(available ? "✅ 可用 (qwen3.5:9b)" : "❌ 不可用，翻译已禁用")")
+        // 只有英文会议模式才需要 Ollama 翻译
+        if meetingMode.needsTranslation {
+            Task {
+                let available = await translator.checkAvailability()
+                await MainActor.run {
+                    self.translationEnabled = available
+                    self.log("Ollama \(available ? "✅ 可用" : "❌ 不可用，英文会议将无译文")")
+                }
             }
+        } else {
+            translationEnabled = false
+            log("中文/中英会议：翻译已关闭，不调 Ollama")
         }
 
         // pyannote 注册回调（启动由外部调用 PyannoteService.shared.start()）
@@ -413,7 +453,7 @@ final class ASREngineManager: ObservableObject {
     func preloadWhisper() async {
         guard !whisperLoaded else { return }
         log("开始预热 WhisperKit（后台下载模型）")
-        let wk = makeWhisperEngine(mode: currentLanguageMode)
+        let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
         self.whisperEngine = wk
         do {
             try await wk.start()
