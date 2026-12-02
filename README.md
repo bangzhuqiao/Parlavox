@@ -150,6 +150,5 @@ MIT License — 详见 [LICENSE](LICENSE)
 ---
 
 **相关资源：**
-- [OpenWhispr](https://github.com/OpenWhispr/openwhispr) — 灵感来源（Electron 跨平台版本）
 - [WhisperKit](https://github.com/argmaxinc/WhisperKit) — Apple Silicon ASR
 - [Ollama](https://ollama.com) — 本地 LLM 服务
