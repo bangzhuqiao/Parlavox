@@ -105,6 +105,15 @@ final class ASREngineManager: ObservableObject {
     // final 引擎：WhisperKit（高精度，VAD 触发批量处理）
     private var whisperEngine: WhisperKitEngine?
     @Published var whisperLoaded = false
+    /// Whisper 已加载且本次录音在用（SF 的 final 只在它为 false 时兜底）
+    private var whisperActive = false
+    private var whisperLoadTask: Task<Void, Never>?
+    private var sfIgnoreBeforeMs: Int64 = 0
+    private var lastSFPartialAt = Date.distantPast
+    private var ollamaAvailable = false
+    private var configuredWhisperModelId: String {
+        UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-large-v3_turbo"
+    }
     // Static flag so SettingsView can check without @EnvironmentObject
     static var isWhisperActive: Bool = false
 
@@ -116,15 +125,18 @@ final class ASREngineManager: ObservableObject {
         engine.setResultHandler { [weak self] result in
             Task { @MainActor in
                 // partial 只用于预览，不触发翻译
+                guard let self else { return }
                 if result.isPartial {
-                    self?.log("partial: '\(result.text.prefix(20))'")
-                    await self?.handleASRResult(result, isPartial: true)
+                    // Whisper 刚出 final 之前的旧 partial（文本里还带着已定稿的那句）直接丢弃
+                    guard result.startMs >= self.sfIgnoreBeforeMs else { return }
+                    self.lastSFPartialAt = Date()
+                    await self.handleASRResult(result, isPartial: true)
                 }
                 // final 由 WhisperKit 覆盖，SFSpeechRecognizer 的 final 作备用
                 // （WhisperKit 未加载时才用 SFSpeechRecognizer 的 final）
-                else if !(self?.whisperLoaded ?? false) {
-                    self?.log("final(SF备用): '\(result.text.prefix(30))'")
-                    await self?.handleASRResult(result, isPartial: false)
+                else if !self.whisperActive {
+                    self.log("final(SF备用): '\(result.text.prefix(30))'")
+                    await self.handleASRResult(result, isPartial: false)
                 }
             }
         }
@@ -136,18 +148,27 @@ final class ASREngineManager: ObservableObject {
 
     private func makeWhisperEngine(meetingMode: MeetingMode) -> WhisperKitEngine {
         let lang = meetingMode.asrLanguage
-        let modelId = UserDefaults.standard.string(forKey: "whisperModelId")
-            ?? "openai_whisper-large-v3_turbo"
+        let modelId = configuredWhisperModelId
         log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId), mode=\(meetingMode.displayName)")
         let engine = WhisperKitEngine(
             modelName: modelId,
             language: lang,
             channel: .local
         )
-        engine.setResultHandler { [weak self] result in
+        engine.setResultHandler { [weak self, weak engine] result in
             Task { @MainActor in
-                self?.log("WhisperKit[\(result.isPartial ? "partial" : "final")]: '\(result.text.prefix(30))'")
-                await self?.handleASRResult(result, isPartial: result.isPartial)
+                guard let self, let engine, self.whisperEngine === engine else { return }
+                if result.isPartial {
+                    // SF 的流式预览正常时不用 Whisper 的 partial，两边轮流改同一行会来回跳字
+                    guard Date().timeIntervalSince(self.lastSFPartialAt) > 3 else { return }
+                    await self.handleASRResult(result, isPartial: true)
+                } else {
+                    self.log("WhisperKit[final]: '\(result.text.prefix(30))'")
+                    await self.handleASRResult(result, isPartial: false)
+                    // 这句已定稿：让 SF 从头开始下一句，否则它的累计文本会把这句再显示一遍
+                    self.sfIgnoreBeforeMs = Int64(Date().timeIntervalSince1970 * 1000) - self.recordingStartMs
+                    self.sfEngine?.resetUtterance(emitFinal: false)
+                }
             }
         }
         engine.onError = { [weak self] error in
@@ -164,7 +185,9 @@ final class ASREngineManager: ObservableObject {
         let oldEngine = partialEngine
         Task { await oldEngine?.stop() }
         let newEngine = makeSFEngine(meetingMode: currentMeetingMode)
+        newEngine.selfSegmentation = !whisperActive
         partialEngine = newEngine
+        sfEngine = newEngine
         Task {
             do {
                 try await newEngine.start()
@@ -203,43 +226,25 @@ final class ASREngineManager: ObservableObject {
             log("SFSpeechRecognizer 失败: \(error.localizedDescription)")
         }
 
-        // WhisperKit：复用已加载的实例，只在未加载时才启动新实例
-        if whisperLoaded, let existingWk = whisperEngine {
-            log("WhisperKit 已预热，直接使用 ✅")
-            existingWk.beginSession()
-            existingWk.setResultHandler { [weak self] result in
-                Task { @MainActor in
-                    self?.log("WK[\(result.isPartial ? "P" : "F")]: '\(result.text.prefix(20))'")
-                    await self?.handleASRResult(result, isPartial: result.isPartial)
-                }
-            }
-        } else {
-            Task {
-                do {
-                    let wk = makeWhisperEngine(meetingMode: meetingMode)
-                    self.whisperEngine = wk
-                    self.log("WhisperKit 首次加载中（CoreML 编译约 30-60s，只需一次）")
-                    try await wk.start()
-                    self.whisperLoaded = true
-                    ASREngineManager.isWhisperActive = true
-                    self.log("WhisperKit ✅ 加载完成")
-                } catch {
-                    self.log("WhisperKit 加载失败: \(error.localizedDescription)，SF 兜底")
-                }
-            }
-        }
+        // WhisperKit：已加载则直接复用（按本次会议模式重设语言），否则后台加载，
+        // 加载完成前由 SF 的 final 兜底
+        sfIgnoreBeforeMs = 0
+        lastSFPartialAt = .distantPast
+        whisperActive = false
+        sf.selfSegmentation = true
+        ensureWhisperLoaded()
 
-        // 只有英文会议模式才需要 Ollama 翻译
-        if meetingMode.needsTranslation {
+        // 英文会议要翻译；开了"文本清洗"的话其它模式也要用 Ollama
+        translationEnabled = false
+        ollamaAvailable = false
+        if meetingMode.needsTranslation || UserDefaults.standard.bool(forKey: "textCleanup") {
             Task {
                 let available = await translator.checkAvailability()
-                await MainActor.run {
-                    self.translationEnabled = available
-                    self.log("Ollama \(available ? "✅ 可用" : "❌ 不可用，英文会议将无译文")")
-                }
+                self.ollamaAvailable = available
+                self.translationEnabled = available && meetingMode.needsTranslation
+                self.log("Ollama \(available ? "✅ 可用" : "❌ 不可用，将无译文/清洗")")
             }
         } else {
-            translationEnabled = false
             log("中文/中英会议：翻译已关闭，不调 Ollama")
         }
 
@@ -252,39 +257,85 @@ final class ASREngineManager: ObservableObject {
     }
 
     func stop() async {
-        isRecording = false
-        log("停止录制")
+        guard isRecording else { return }
+        log("停止录制，等待最后一句…")
 
-        // 录音结束自动创建笔记
-        // 优先用 Whisper final；若 Whisper 未加载完（录音过短）则用 partial 中最后有文字的内容兜底
-        let finalSegs = segments.filter { $0.type == .final && !$0.originalText.isEmpty }
-        let partialSegs = segments.filter { $0.type == .partial && !$0.originalText.isEmpty }
-        let segsToSave = finalSegs.isEmpty ? partialSegs : finalSegs
-        log("停止时 final=\(finalSegs.count) partial=\(partialSegs.count) total=\(segments.count)")
+        // 先让两个引擎把最后一句吐出来，再建笔记
+        //（原来是先建笔记、而且从不 flush Whisper → 最后一句永远丢）
+        await partialEngine?.stop()
+        if whisperActive { await whisperEngine?.flush() }
+        // 结果是经 Task{@MainActor} 回来的，让出几次主线程等它们落到 segments 里
+        for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
+        isRecording = false
+        whisperActive = false
+        partialEngine = nil
+        sfEngine = nil
+
+        // 还停在 partial 的那一行就是最后一句（Whisper 没来得及定稿），直接转正
+        for i in segments.indices where segments[i].type == .partial {
+            segments[i].type = .final
+        }
+        currentPartialId = nil
+
+        let segsToSave = segments.filter { !$0.originalText.isEmpty }
         if !segsToSave.isEmpty {
             let durationSec = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
-            let langMode = currentLanguageMode == .chinesePrimary ? "zh→en" : "en→zh"
             let note = NotesManager.shared.createNoteFromRecording(
                 segments: segsToSave,
                 durationSeconds: durationSec,
-                languageMode: langMode
+                languageMode: currentMeetingMode.displayName
             )
-            let quality = finalSegs.isEmpty ? "（partial 兜底，Whisper 未加载完）" : ""
-            log("笔记已自动保存: \"\(note.title)\"\(quality) → 会议录音文件夹")
+            log("笔记已自动保存: \"\(note.title)\"（\(segsToSave.count) 段）→ 会议录音文件夹")
         } else {
             log("⚠️ 无任何段落，不创建笔记（录音时间太短或麦克风无声）")
         }
-
-        // 停止 SF partial 引擎（每次录音重建）
-        await partialEngine?.stop()
-        partialEngine = nil
-        sfEngine = nil
-        currentPartialId = nil
-
-        // WhisperKit 引擎：保持实例存活，只停止当前处理（避免下次录音重新编译 CoreML）
-        // whisperEngine 和 whiskerLoaded 保持不变，下次录音可直接复用
-        // 注意：WhisperKitEngine 内部的 AVAudioEngine 状态已在 feed() 层管理，不需要调用 stop()
         log("录音已停止，WhisperKit 引擎保持热备状态")
+    }
+
+    /// 保证 Whisper 按当前设置的模型加载（只会有一个加载任务在跑），
+    /// 加载完如果正在录音就立刻接管 final。
+    private func ensureWhisperLoaded() {
+        let wantModel = configuredWhisperModelId
+        if whisperLoaded, let wk = whisperEngine, wk.modelName == wantModel {
+            activateWhisperIfRecording()
+            return
+        }
+        if whisperLoadTask != nil, whisperEngine?.modelName == wantModel { return }   // 正在加载同一个模型
+
+        // 没加载，或者设置里换了模型 → 重新加载
+        whisperLoadTask?.cancel()
+        whisperLoaded = false
+        ASREngineManager.isWhisperActive = false
+        let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
+        whisperEngine = wk
+        log("WhisperKit 加载中（首次需下载模型 + CoreML 编译）")
+        whisperLoadTask = Task { [weak self] in
+            do {
+                try await wk.start()
+            } catch {
+                guard let self, self.whisperEngine === wk else { return }
+                self.whisperLoadTask = nil
+                self.whisperEngine = nil
+                self.log("WhisperKit 加载失败: \(error.localizedDescription)，SF 兜底")
+                return
+            }
+            guard let self, self.whisperEngine === wk else { return }
+            self.whisperLoadTask = nil
+            self.whisperLoaded = true
+            ASREngineManager.isWhisperActive = true
+            self.log("WhisperKit ✅ 加载完成")
+            self.activateWhisperIfRecording()
+        }
+    }
+
+    private func activateWhisperIfRecording() {
+        guard isRecording, whisperLoaded, let wk = whisperEngine else { return }
+        wk.beginSession(language: currentMeetingMode.asrLanguage, recordingStartMs: recordingStartMs)
+        whisperActive = true
+        // 把 SF 还没定稿的那句先收尾，之后的 final 都交给 Whisper
+        sfEngine?.resetUtterance(emitFinal: true)
+        sfEngine?.selfSegmentation = false
+        log("WhisperKit 接管 final（语言: \(currentMeetingMode.asrLanguage.isEmpty ? "自动" : currentMeetingMode.asrLanguage)）")
     }
 
     // MARK: - pyannote Diarization
@@ -318,7 +369,7 @@ final class ASREngineManager: ObservableObject {
         // partial 预览：SFSpeechRecognizer
         await partialEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
         // final 高精度：WhisperKit（已加载后才接收音频）
-        if whisperLoaded {
+        if whisperActive {
             await whisperEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
         }
     }
@@ -339,6 +390,15 @@ final class ASREngineManager: ObservableObject {
         }
 
         if isPartial {
+            if let pid = currentPartialId, let idx = segments.firstIndex(where: { $0.id == pid }),
+               result.engine.hasPrefix("SFSpeech"), segments[idx].asrEngine.hasPrefix("SFSpeech"),
+               segments[idx].absoluteStartMs != result.startMs {
+                // SF 已经开始新的一句，但上一句一直没等到 final（比如声音太小 Whisper 没触发）：
+                // 把上一句原样保留为 final，不要被新的一句覆盖掉
+                segments[idx].type = .final
+                lastFinalEndMs = segments[idx].absoluteEndMs
+                currentPartialId = nil
+            }
             if let pid = currentPartialId, let idx = segments.firstIndex(where: { $0.id == pid }) {
                 segments[idx].originalText = text
                 segments[idx].absoluteEndMs = result.endMs
@@ -439,7 +499,7 @@ final class ASREngineManager: ObservableObject {
 
     // Fix 4: Text cleanup via Ollama (strips filler words, fixes punctuation)
     private func cleanupText(_ text: String) async -> String? {
-        guard !text.isEmpty, translationEnabled else { return nil }
+        guard !text.isEmpty, ollamaAvailable else { return nil }
         return await translator.translate(text, direction: "cleanup")
     }
 
@@ -451,17 +511,7 @@ final class ASREngineManager: ObservableObject {
 
     /// 预热 WhisperKit（通过 ASREngineManager 统一管理，避免孤儿实例）
     func preloadWhisper() async {
-        guard !whisperLoaded else { return }
-        log("开始预热 WhisperKit（后台下载模型）")
-        let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
-        self.whisperEngine = wk
-        do {
-            try await wk.start()
-            whisperLoaded = true
-            ASREngineManager.isWhisperActive = true
-            log("WhisperKit 预热完成 ✅")
-        } catch {
-            log("WhisperKit 预热失败: \(error.localizedDescription)")
-        }
+        ensureWhisperLoaded()
+        await whisperLoadTask?.value
     }
 }
