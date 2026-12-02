@@ -128,17 +128,24 @@ final class AudioCaptureManager: ObservableObject {
         isStopping = true
         defer { isStopping = false }
 
+        // 立即关闭采集、更新 UI——不等 ASR 清理完成
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
         durationTimer?.invalidate()
         durationTimer = nil
-
-        // 等所有已采集 buffer 送完，再停 ASR（确保最后几帧也被处理）
-        await finishFeeding()
-        await asrManager.stop()
-
-        isRecording = false
+        isRecording = false        // ← UI 即时更新，录制按钮立刻变回来
         recordingStartDate = nil
+
+        // 丢弃 pending buffer（停录后不再需要），直接进 ASR stop
+        // 原来 await feedTask?.value 会等所有 buffer 处理完才放行，
+        // buffer 堆积时可能阻塞数秒，UI 一直显示"转写中"
+        feedContinuation?.finish()
+        feedContinuation = nil
+        feedTask?.cancel()
+        feedTask = nil
+
+        // ASR 停止（内部等待最后一句落地，然后自动创建笔记）
+        await asrManager.stop()
         recorder.stopSession()
 
         if PyannoteService.shared.isReady,

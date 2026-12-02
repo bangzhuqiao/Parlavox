@@ -46,7 +46,50 @@ struct DiagnosticsBannerView: View {
     }
 }
 
-// 右上角小浮标：不遮字幕，仅在加载/下载时显示
+// 底部状态栏：Whisper 下载/加载进度（贴窗口底部，不遮字幕）
+struct WhisperStatusBar: View {
+    @StateObject private var monitor = WhisperDownloadMonitor.shared
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                if monitor.isDownloading {
+                    Image(systemName: "arrow.down.circle.fill")
+                        .foregroundStyle(.blue).font(.caption)
+                    Text("下载 Whisper 精确模型")
+                        .font(.caption)
+                    Spacer()
+                    // 进度条
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.2))
+                            RoundedRectangle(cornerRadius: 2).fill(Color.blue)
+                                .frame(width: geo.size.width * monitor.downloadProgress)
+                                .animation(.linear(duration: 0.5), value: monitor.downloadProgress)
+                        }
+                    }
+                    .frame(width: 120, height: 4)
+                    Text(monitor.statusText)
+                        .font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                } else {
+                    ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
+                    Text("Whisper 精确模型编译中（首次约 1 分钟，仅需一次）")
+                        .font(.caption)
+                    Spacer()
+                    Text("目前使用 SF 实时预览")
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .background(Color(NSColor.windowBackgroundColor))
+        }
+        .onAppear { monitor.startMonitoring() }
+        .onDisappear { monitor.stopMonitoring() }
+    }
+}
+
+// 右上角小浮标（备用，当前不用）
 struct WhisperLoadingChip: View {
     @StateObject private var monitor = WhisperDownloadMonitor.shared
 

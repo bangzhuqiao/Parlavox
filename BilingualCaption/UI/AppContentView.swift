@@ -96,21 +96,20 @@ struct SubtitleContentView: View {
     @EnvironmentObject var asrManager: ASREngineManager
 
     var body: some View {
-        ZStack(alignment: .topTrailing) {
-            VStack(spacing: 0) {
-                RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
-                SubtitleScrollView(segments: asrManager.segments)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        VStack(spacing: 0) {
+            RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
 
-            // Whisper 加载中：右上角小浮标，不遮挡字幕
-            if captureManager.isRecording && !asrManager.whisperLoaded {
-                WhisperLoadingChip()
-                    .padding(.top, 8).padding(.trailing, 12)
-                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
+            SubtitleScrollView(segments: asrManager.segments)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            // 底部状态栏：Whisper 下载/加载进度（不遮字幕，始终可见）
+            if !asrManager.whisperLoaded {
+                WhisperStatusBar()
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
+        .animation(.easeInOut(duration: 0.3), value: asrManager.whisperLoaded)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -138,11 +137,6 @@ struct RecordingControlBar: View {
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                         .foregroundColor(.accentColor)
-
-                    if !asrManager.whisperLoaded {
-                        Label("Whisper 加载中…", systemImage: "arrow.down.circle")
-                            .font(.caption).foregroundColor(.orange)
-                    }
 
                     Spacer()
 
