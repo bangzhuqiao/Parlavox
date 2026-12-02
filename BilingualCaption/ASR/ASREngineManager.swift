@@ -27,16 +27,14 @@ enum MeetingMode: String, CaseIterable, Identifiable {
         }
     }
 
-    // WhisperKit language hint
     var asrLanguage: String {
         switch self {
         case .chinese:   return "zh"
-        case .bilingual: return ""   // auto-detect per segment
+        case .bilingual: return ""   // per-segment auto-detect
         case .english:   return "en"
         }
     }
 
-    // SFSpeechRecognizer locale for partial preview
     var sfLocale: String {
         switch self {
         case .chinese:   return "zh-CN"
@@ -45,91 +43,82 @@ enum MeetingMode: String, CaseIterable, Identifiable {
         }
     }
 
-    // 中文会议不翻译；中英/英文会议都需要（中英会议正是双语字幕核心场景，
-    // 方向按每段实际语言判断，见 handleASRResult 的 CJK 兜底逻辑）
+    // 中文会议不翻译；中英/英文会议都需要双语字幕
     var needsTranslation: Bool { self != .chinese }
-
 }
+
+// MARK: - ASREngineManager（薄调度器）
 
 @MainActor
 final class ASREngineManager: ObservableObject {
+
+    // MARK: - Published State（UI 绑定层）
+
     @Published var segments: [TranscriptSegment] = []
-    @Published var currentMeetingMode: MeetingMode = .english  // 当前录音模式
-
-    // 实时调试日志（显示在 App 内调试面板）
-    @Published var debugLog: [String] = []
-    private func log(_ msg: String) {
-        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
-        let entry = "[\(time)] \(msg)"
-        debugLog.append(entry)
-        if debugLog.count > 50 { debugLog.removeFirst() }
-        print("🔍 ASR:", msg)  // 也打到控制台
-    }
-
-    // 说话人追踪
-    private var currentPartialId: UUID?
-    private var lastFinalEndMs: Int64 = 0
-    private let speakerNames = ["Speaker A", "Speaker B", "Speaker C", "Speaker D"]
-    private var currentSpeakerIndex = 0 {
-        didSet { currentSpeaker = speakerNames[currentSpeakerIndex % speakerNames.count] }
-    }
+    @Published var currentMeetingMode: MeetingMode = .english
     @Published var currentSpeaker: String = "Speaker A"
-    // 读取 SettingsManager，确保 Settings 滑块设置立即生效
-    private var speakerPauseThresholdMs: Int64 { Int64(SettingsManager.shared.speakerPauseMs) }
-    private var speakerIdentificationEnabled: Bool {
-        // Default true if never set
-        UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
-    }
+    @Published var whisperLoaded = false
+    @Published var debugLog: [String] = []
 
-    // 期望收到 diarization 结果的音频路径（防止旧会话结果写入新会话）
+    // MARK: - Internal State
+
+    private var isRecording = false
+    private var recordingStartMs: Int64 = 0
     private var expectedDiarizationPath: String?
-    // 本次录音自动创建的笔记 id（pyannote 异步返回后回填说话人标签）
     private var lastRecordingNoteId: UUID?
 
-    /// 注册期望的 diarization 音频路径（AudioCaptureManager 在触发 diarize 前调用）
-    func expectDiarization(for path: String) { expectedDiarizationPath = path }
+    // MARK: - Sub-services
 
-    private var partialEngine: (any ASREngine)?
-    private var recordingStartMs: Int64 = 0
-    // isRecording: AudioCaptureManager 是唯一数据源，ASR 侧仅做内部状态追踪
-    private var isRecording = false
+    private let speakerTracker = SpeakerTracker()
+    private let translationCoordinator = TranslationCoordinator()
 
-    // Ollama translation
-    private let translator = OllamaTranslationEngine()
-    private var translationEnabled = false
+    // MARK: - Engines
 
-    // MARK: - Engine Setup
-
-    // partial 引擎：SFSpeechRecognizer（实时预览，低延迟）
     private var sfEngine: SpeechAnalyzerEngine?
-    // final 引擎：WhisperKit（高精度，VAD 触发批量处理）
     private var whisperEngine: WhisperKitEngine?
-    @Published var whisperLoaded = false
-    // Static flag so SettingsView can check without @EnvironmentObject
+    private var partialEngine: (any ASREngine)?
+
     static var isWhisperActive: Bool = false
 
+    // MARK: - Init
+
+    init() {
+        speakerTracker.onSpeakerChanged = { [weak self] name in
+            self?.currentSpeaker = name
+        }
+    }
+
+    // MARK: - Logging
+
+    private func log(_ msg: String) {
+        let time = DateFormatter.localizedString(from: Date(), dateStyle: .none, timeStyle: .medium)
+        debugLog.append("[\(time)] \(msg)")
+        if debugLog.count > 50 { debugLog.removeFirst() }
+        print("🔍 ASR:", msg)
+    }
+
+    // MARK: - Engine Factories
+
     private func makeSFEngine(meetingMode: MeetingMode) -> SpeechAnalyzerEngine {
-        let locale = Locale(identifier: meetingMode.sfLocale)
-        log("创建 partial 引擎: SFSpeechRecognizer[\(locale.identifier)]")
-        let engine = SpeechAnalyzerEngine(locale: locale, channel: .local,
-                                          recordingStartMs: recordingStartMs)
+        log("创建 partial 引擎: SFSpeechRecognizer[\(meetingMode.sfLocale)]")
+        let engine = SpeechAnalyzerEngine(
+            locale: Locale(identifier: meetingMode.sfLocale),
+            channel: .local,
+            recordingStartMs: recordingStartMs
+        )
         engine.setResultHandler { [weak self] result in
             Task { @MainActor in
-                // partial 只用于预览，不触发翻译
                 if result.isPartial {
                     self?.log("partial: '\(result.text.prefix(20))'")
                     await self?.handleASRResult(result, isPartial: true)
-                }
-                // final 由 WhisperKit 覆盖，SFSpeechRecognizer 的 final 作备用
-                // （WhisperKit 未加载时才用 SFSpeechRecognizer 的 final）
-                else if !(self?.whisperLoaded ?? false) {
+                } else if !(self?.whisperLoaded ?? false) {
                     self?.log("final(SF备用): '\(result.text.prefix(30))'")
                     await self?.handleASRResult(result, isPartial: false)
                 }
             }
         }
-        engine.onError = { [weak self] error in
-            Task { @MainActor in self?.log("SF引擎错误: \(error)") }
+        engine.onError = { [weak self] err in
+            Task { @MainActor in self?.log("SF引擎错误: \(err)") }
         }
         return engine
     }
@@ -138,20 +127,16 @@ final class ASREngineManager: ObservableObject {
         let lang = meetingMode.asrLanguage
         let modelId = UserDefaults.standard.string(forKey: "whisperModelId")
             ?? "openai_whisper-large-v3_turbo"
-        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId), mode=\(meetingMode.displayName)")
-        let engine = WhisperKitEngine(
-            modelName: modelId,
-            language: lang,
-            channel: .local
-        )
+        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId)")
+        let engine = WhisperKitEngine(modelName: modelId, language: lang, channel: .local)
         engine.setResultHandler { [weak self] result in
             Task { @MainActor in
-                self?.log("WhisperKit[\(result.isPartial ? "partial" : "final")]: '\(result.text.prefix(30))'")
+                self?.log("WK[\(result.isPartial ? "P" : "F")]: '\(result.text.prefix(20))'")
                 await self?.handleASRResult(result, isPartial: result.isPartial)
             }
         }
-        engine.onError = { [weak self] error in
-            Task { @MainActor in self?.log("WhisperKit错误: \(error)") }
+        engine.onError = { [weak self] err in
+            Task { @MainActor in self?.log("WhisperKit错误: \(err)") }
         }
         return engine
     }
@@ -161,19 +146,17 @@ final class ASREngineManager: ObservableObject {
     func start(recordingStartMs: Int64, meetingMode: MeetingMode) async throws {
         currentMeetingMode = meetingMode
         self.recordingStartMs = recordingStartMs
-        self.isRecording = true
+        isRecording = true
         segments = []
-        currentPartialId = nil
-        lastFinalEndMs = 0
-        currentSpeakerIndex = 0
-        currentSpeaker = speakerNames[0]
         expectedDiarizationPath = nil
         lastRecordingNoteId = nil
         debugLog = []
+        speakerTracker.reset()
+        currentSpeaker = "Speaker A"
 
         log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
 
-        // SFSpeechRecognizer：partial 实时预览
+        // SF：每次录音重建（locale 随模式变化）
         let sf = makeSFEngine(meetingMode: meetingMode)
         sfEngine = sf
         partialEngine = sf
@@ -184,11 +167,11 @@ final class ASREngineManager: ObservableObject {
             log("SFSpeechRecognizer 失败: \(error.localizedDescription)")
         }
 
-        // WhisperKit：复用已加载的实例，只在未加载时才启动新实例
-        if whisperLoaded, let existingWk = whisperEngine {
+        // WhisperKit：复用已加载实例，避免 CoreML 重复编译
+        if whisperLoaded, let wk = whisperEngine {
             log("WhisperKit 已预热，直接使用 ✅")
-            existingWk.beginSession()
-            existingWk.setResultHandler { [weak self] result in
+            wk.beginSession()
+            wk.setResultHandler { [weak self] result in
                 Task { @MainActor in
                     self?.log("WK[\(result.isPartial ? "P" : "F")]: '\(result.text.prefix(20))'")
                     await self?.handleASRResult(result, isPartial: result.isPartial)
@@ -197,7 +180,7 @@ final class ASREngineManager: ObservableObject {
         } else {
             Task {
                 do {
-                    let wk = makeWhisperEngine(meetingMode: meetingMode)
+                    let wk = self.makeWhisperEngine(meetingMode: meetingMode)
                     self.whisperEngine = wk
                     self.log("WhisperKit 首次加载中（CoreML 编译约 30-60s，只需一次）")
                     try await wk.start()
@@ -210,24 +193,20 @@ final class ASREngineManager: ObservableObject {
             }
         }
 
-        // 只有英文会议模式才需要 Ollama 翻译
+        // 翻译可用性检查（异步，不阻塞录音启动）
         if meetingMode.needsTranslation {
             Task {
-                let available = await translator.checkAvailability()
-                await MainActor.run {
-                    self.translationEnabled = available
-                    self.log("Ollama \(available ? "✅ 可用" : "❌ 不可用，英文会议将无译文")")
-                }
+                let ok = await translationCoordinator.prepare(for: meetingMode)
+                self.log("Ollama \(ok ? "✅ 可用" : "❌ 不可用，将无译文")")
             }
         } else {
-            translationEnabled = false
-            log("中文/中英会议：翻译已关闭，不调 Ollama")
+            translationCoordinator.disable()
+            log("中文会议：翻译已关闭")
         }
 
-        // pyannote 注册回调（启动由外部调用 PyannoteService.shared.start()）
+        // pyannote 回调（路径校验守护旧会话污染）
         PyannoteService.shared.onDiarizationResult = { [weak self] audioPath, speakers in
             Task { @MainActor in
-                // 校验音频路径，防止旧会话的异步结果写入新会话的字幕
                 guard let self, self.expectedDiarizationPath == audioPath else {
                     self?.log("pyannote 结果路径不匹配，已丢弃（旧会话结果）")
                     return
@@ -241,197 +220,102 @@ final class ASREngineManager: ObservableObject {
         isRecording = false
         log("停止录制")
 
-        // 先把 Whisper buffer 中未触发静音切断的尾部语音转写为 final
-        // （否则录音结尾最后一段话会被直接丢弃，笔记缺尾）
+        // flush Whisper buffer 中尚未触发静音切断的尾部语音
         await whisperEngine?.flushFinal()
 
-        // 录音结束自动创建笔记
-        // 优先用 Whisper final；若 Whisper 未加载完（录音过短）则用 partial 中最后有文字的内容兜底
-        let finalSegs = segments.filter { $0.type == .final && !$0.originalText.isEmpty }
+        // 自动创建笔记（优先 final；录音过短时 partial 兜底）
+        let finalSegs   = segments.filter { $0.type == .final   && !$0.originalText.isEmpty }
         let partialSegs = segments.filter { $0.type == .partial && !$0.originalText.isEmpty }
-        let segsToSave = finalSegs.isEmpty ? partialSegs : finalSegs
-        log("停止时 final=\(finalSegs.count) partial=\(partialSegs.count) total=\(segments.count)")
+        let segsToSave  = finalSegs.isEmpty ? partialSegs : finalSegs
+        log("停止时 final=\(finalSegs.count) partial=\(partialSegs.count)")
         if !segsToSave.isEmpty {
-            let durationSec = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
-            let langMode = currentMeetingMode.displayName
+            let dur = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
             let note = NotesManager.shared.createNoteFromRecording(
                 segments: segsToSave,
-                durationSeconds: durationSec,
-                languageMode: langMode
+                durationSeconds: dur,
+                languageMode: currentMeetingMode.displayName
             )
             lastRecordingNoteId = note.id
-            let quality = finalSegs.isEmpty ? "（partial 兜底，Whisper 未加载完）" : ""
-            log("笔记已自动保存: \"\(note.title)\"\(quality) → 会议录音文件夹")
+            let quality = finalSegs.isEmpty ? "（partial 兜底）" : ""
+            log("笔记已保存: \"\(note.title)\"\(quality)")
         } else {
-            log("⚠️ 无任何段落，不创建笔记（录音时间太短或麦克风无声）")
+            log("⚠️ 无段落，不创建笔记（录音太短或麦克风无声）")
         }
 
-        // 停止 SF partial 引擎（每次录音重建）
         await partialEngine?.stop()
         partialEngine = nil
         sfEngine = nil
-        currentPartialId = nil
-
-        // WhisperKit 引擎：保持实例存活，只停止当前处理（避免下次录音重新编译 CoreML）
-        // whisperEngine 和 whiskerLoaded 保持不变，下次录音可直接复用
-        // 注意：WhisperKitEngine 内部的 AVAudioEngine 状态已在 feed() 层管理，不需要调用 stop()
-        log("录音已停止，WhisperKit 引擎保持热备状态")
+        speakerTracker.reset()
+        log("录音已停止，WhisperKit 保持热备")
     }
 
-    // MARK: - pyannote Diarization
+    // MARK: - Audio Feed
 
-    func applyDiarizationResult(_ speakers: [SpeakerTurn]) {
-        for i in segments.indices where segments[i].type == .final {
-            let segStart = Double(segments[i].absoluteStartMs) / 1000.0
-            let segEnd   = Double(segments[i].absoluteEndMs)   / 1000.0
-            if let best = speakers.max(by: { a, b in
-                speakerOverlap(a, start: segStart, end: segEnd) <
-                speakerOverlap(b, start: segStart, end: segEnd)
-            }) {
-                segments[i].speakerLabel = best.label
-                    .replacingOccurrences(of: "SPEAKER_", with: "Speaker ")
+    func feedAudio(buffer: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
+        await partialEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
+        if whisperLoaded {
+            await whisperEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
+        }
+    }
+
+    // MARK: - Result Handling（核心路由，逻辑已下沉到子服务）
+
+    private func handleASRResult(_ result: ASRResult, isPartial: Bool) async {
+        guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+
+        if isPartial {
+            speakerTracker.handlePartial(result: result, in: &segments)
+        } else {
+            let segId = speakerTracker.handleFinal(result: result, in: &segments)
+            translationCoordinator.dispatch(
+                text: text,
+                detectedLang: result.detectedLanguage,
+                segmentId: segId
+            ) { [weak self] id, cleaned, translated in
+                guard let self, let idx = self.segments.firstIndex(where: { $0.id == id }) else { return }
+                if let cleaned    { self.segments[idx].originalText  = cleaned }
+                if let translated { self.segments[idx].translatedText = translated }
             }
         }
+    }
+
+    // MARK: - Diarization
+
+    func expectDiarization(for path: String) { expectedDiarizationPath = path }
+
+    func applyDiarizationResult(_ speakers: [SpeakerTurn]) {
+        speakerTracker.applyDiarization(speakers: speakers, in: &segments)
         log("pyannote 完成，识别到 \(Set(speakers.map(\.label)).count) 个说话人")
-        // 笔记创建早于 pyannote 返回：回填说话人标签到已保存的笔记
         if let noteId = lastRecordingNoteId {
             NotesManager.shared.refreshNoteSpeakers(noteId: noteId, segments: segments)
             log("笔记说话人标签已回填")
         }
     }
 
-    private func speakerOverlap(_ turn: SpeakerTurn, start: Double, end: Double) -> Double {
-        max(0, min(turn.end, end) - max(turn.start, start))
+    // MARK: - Public API
+
+    func nextSpeaker() {
+        speakerTracker.advance()
+        log("手动换人 → \(speakerTracker.currentSpeaker)")
     }
 
-    /// Expose WhisperKit for file transcription (used by FileTranscriptionView)
+    func updateTranslation(segmentId: UUID, text: String) {
+        if let idx = segments.firstIndex(where: { $0.id == segmentId }) {
+            segments[idx].translatedText = text
+        }
+    }
+
     func transcribeFileChunk(_ samples: [Float], language: String) async throws -> String? {
         guard whisperLoaded else { return nil }
         return try await whisperEngine?.transcribeAudio(samples, language: language)
     }
 
-    func feedAudio(buffer: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
-        // partial 预览：SFSpeechRecognizer
-        await partialEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
-        // final 高精度：WhisperKit（已加载后才接收音频）
-        if whisperLoaded {
-            await whisperEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
-        }
-    }
-
-    // MARK: - Result Handling
-
-    private func handleASRResult(_ result: ASRResult, isPartial: Bool) async {
-        let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-
-        if isPartial {
-            if let pid = currentPartialId, let idx = segments.firstIndex(where: { $0.id == pid }) {
-                segments[idx].originalText = text
-                segments[idx].absoluteEndMs = result.endMs
-            } else {
-                let gap = result.startMs - lastFinalEndMs
-                // Whisper partial 不触发换人：其时间轴是帧驱动，与 SF partial 墙钟估算不同步，
-                // 双引擎 partial 交错会造成说话人误判；换人只由 SF partial / final 路径触发
-                if !result.engine.hasPrefix("WhisperKit"),
-                   speakerIdentificationEnabled && lastFinalEndMs > 0 && gap > speakerPauseThresholdMs {
-                    currentSpeakerIndex += 1
-                }
-                var seg = TranscriptSegment(channel: result.channel, type: .partial,
-                    absoluteStartMs: result.startMs, absoluteEndMs: result.endMs,
-                    originalText: text, asrEngine: result.engine)
-                seg.speakerLabel = currentSpeaker
-                currentPartialId = seg.id
-                segments.append(seg)
-            }
-        } else {
-            var finalSegId: UUID
-            if let pid = currentPartialId, let idx = segments.firstIndex(where: { $0.id == pid }) {
-                segments[idx].originalText = text; segments[idx].type = .final
-                segments[idx].absoluteEndMs = result.endMs; segments[idx].asrEngine = result.engine
-                finalSegId = segments[idx].id
-            } else {
-                let gap = result.startMs - lastFinalEndMs
-                if speakerIdentificationEnabled && lastFinalEndMs > 0 && gap > speakerPauseThresholdMs {
-                    currentSpeakerIndex += 1
-                }
-                var seg = TranscriptSegment(channel: result.channel, type: .final,
-                    absoluteStartMs: result.startMs, absoluteEndMs: result.endMs,
-                    originalText: text, asrEngine: result.engine)
-                seg.speakerLabel = speakerIdentificationEnabled ? currentSpeaker : "Speaker A"
-                finalSegId = seg.id
-                segments.append(seg)
-            }
-            lastFinalEndMs = result.endMs
-            currentPartialId = nil
-
-            // 异步翻译，不阻塞字幕显示
-            if translationEnabled || UserDefaults.standard.bool(forKey: "textCleanup") {
-                let segId = finalSegId
-                let textToTranslate = text
-                // 翻译方向：优先用 WhisperKit detectedLanguage，
-                // SF 引擎返回的是 locale.identifier（非实际语言），改用文本 CJK 比例兜底
-                let detectedLang = result.detectedLanguage ?? ""
-                let isChineseEngine = detectedLang == "zh-CN" || detectedLang == "zh_CN"
-                let direction: String
-                if !isChineseEngine && (detectedLang.hasPrefix("zh") || detectedLang.hasPrefix("cmn")) {
-                    direction = "zh→en"   // WhisperKit 确认中文
-                } else if !isChineseEngine && !detectedLang.isEmpty {
-                    direction = "en→zh"   // WhisperKit 确认非中文
-                } else {
-                    // SF 引擎或 detectedLanguage 为空：用文本 CJK 字符比例判断
-                    let cjk = text.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
-                    direction = (Double(cjk) / Double(max(text.count, 1)) > 0.25) ? "zh→en" : "en→zh"
-                }
-                let doCleanup = UserDefaults.standard.bool(forKey: "textCleanup")
-                Task {
-                    // P1-6: cleanup 与翻译并发执行，不再串行两次 LLM 调用
-                    if doCleanup && translationEnabled {
-                        async let cleanTask = self.cleanupText(textToTranslate)
-                        async let transTask = self.translator.translate(textToTranslate, direction: direction)
-                        let (cleaned, translated) = await (cleanTask, transTask)
-                        await MainActor.run {
-                            if let idx = self.segments.firstIndex(where: { $0.id == segId }) {
-                                if let cleaned { self.segments[idx].originalText = cleaned }
-                                if let translated { self.segments[idx].translatedText = translated }
-                            }
-                        }
-                    } else if doCleanup {
-                        if let cleaned = await self.cleanupText(textToTranslate) {
-                            await MainActor.run {
-                                if let idx = self.segments.firstIndex(where: { $0.id == segId }) {
-                                    self.segments[idx].originalText = cleaned
-                                }
-                            }
-                        }
-                    } else {
-                        if let translated = await self.translator.translate(textToTranslate, direction: direction) {
-                            await MainActor.run { self.updateTranslation(segmentId: segId, text: translated) }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Fix 4: Text cleanup via Ollama (strips filler words, fixes punctuation)
-    private func cleanupText(_ text: String) async -> String? {
-        guard !text.isEmpty, translationEnabled else { return nil }
-        return await translator.translate(text, direction: "cleanup")
-    }
-
-    func updateTranslation(segmentId: UUID, text: String) {
-        if let idx = segments.firstIndex(where: { $0.id == segmentId }) { segments[idx].translatedText = text }
-    }
-
-    func nextSpeaker() { currentSpeakerIndex += 1; log("手动换人 → \(currentSpeaker)") }
-
-    /// 预热 WhisperKit（通过 ASREngineManager 统一管理，避免孤儿实例）
     func preloadWhisper() async {
         guard !whisperLoaded else { return }
-        log("开始预热 WhisperKit（后台下载模型）")
+        log("开始预热 WhisperKit")
         let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
-        self.whisperEngine = wk
+        whisperEngine = wk
         do {
             try await wk.start()
             whisperLoaded = true
