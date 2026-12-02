@@ -1,44 +1,69 @@
-APP_NAME = 会议同译助手
-BUNDLE_ID = com.bilingual.caption
-BUILD_DIR = build
-DMG_DIR = dist
-SCHEME = BilingualCaption
-PROJECT = BilingualCaption.xcodeproj
+# ── 版本（单一来源：Info.plist）──────────────────────────────────────
+VERSION := $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" \
+	BilingualCaption/Resources/Info.plist 2>/dev/null || echo "unknown")
 
-.PHONY: build dmg clean test open
+APP_NAME    = 会议同译助手
+BINARY      = BilingualCaption
+BUILD_DIR   = build
+APP_BUNDLE  = $(BUILD_DIR)/app/$(APP_NAME).app
+CONTENTS    = $(APP_BUNDLE)/Contents
+DMG_DIR     = dist
 
-open:
-	open $(PROJECT)
+.PHONY: build app dmg test clean help
 
+## 编译：仅产出裸二进制
 build:
-	xcodebuild -project $(PROJECT) \
-		-scheme $(SCHEME) \
-		-configuration Release \
-		-derivedDataPath $(BUILD_DIR) \
-		CODE_SIGN_IDENTITY="-" \
-		CODE_SIGNING_ALLOWED=YES \
-		CODE_SIGNING_REQUIRED=NO \
-		build 2>&1 | tail -20
+	swift build -c release 2>&1 | grep -E '(error:|warning:|Build complete|remark:)'
 
-dmg: build
-	@mkdir -p $(DMG_DIR)
-	@APP_PATH="$(BUILD_DIR)/Build/Products/Release/$(APP_NAME).app"; \
-	if [ ! -d "$$APP_PATH" ]; then \
-		echo "ERROR: App not found at $$APP_PATH"; exit 1; \
-	fi; \
-	hdiutil create -volname "$(APP_NAME)" \
-		-srcfolder "$$APP_PATH" \
+## 打包：编译 + 组装 .app bundle + ad-hoc 签名
+app: build
+	@echo "→ 组装 .app bundle  v$(VERSION)…"
+	@rm -rf "$(APP_BUNDLE)"
+	@mkdir -p "$(CONTENTS)/MacOS" "$(CONTENTS)/Resources"
+	@# 二进制
+	@cp ".build/release/$(BINARY)" "$(CONTENTS)/MacOS/"
+	@# Info.plist（TCC 授权的核心，必须在 Contents/ 层）
+	@cp "BilingualCaption/Resources/Info.plist" "$(CONTENTS)/"
+	@# SPM 自动生成的资源包（如 WhisperKit 有附带资源）
+	@find .build/release -maxdepth 1 -name "*.resources" \
+		-exec cp -r {} "$(CONTENTS)/Resources/" \; 2>/dev/null || true
+	@echo "→ Ad-hoc 签名（含 entitlements）…"
+	@codesign --sign - --force \
+		--entitlements BilingualCaption.entitlements \
+		"$(APP_BUNDLE)"
+	@echo "✅ $(APP_BUNDLE)"
+
+## DMG：打包后封装为 DMG
+dmg: app
+	@mkdir -p "$(DMG_DIR)"
+	@hdiutil create \
+		-volname "$(APP_NAME)" \
+		-srcfolder "$(APP_BUNDLE)" \
 		-ov -format UDZO \
-		"$(DMG_DIR)/$(APP_NAME)-v0.1.0.dmg" && \
-	echo "✅ DMG created: $(DMG_DIR)/$(APP_NAME)-v0.1.0.dmg"
+		"$(DMG_DIR)/$(APP_NAME)-v$(VERSION).dmg" 2>&1 | tail -3
+	@echo "✅ $(DMG_DIR)/$(APP_NAME)-v$(VERSION).dmg"
 
+## 运行（直接开启打好的 .app，无需装到 /Applications）
+run: app
+	@open "$(APP_BUNDLE)"
+
+## 单元测试
 test:
-	xcodebuild -project $(PROJECT) \
-		-scheme BilingualCaptionTests \
-		-configuration Debug \
-		-derivedDataPath $(BUILD_DIR) \
-		test 2>&1 | tail -20
+	swift test 2>&1 | grep -E '(error:|Test Suite|passed|failed|Executed)'
 
+## 清理所有构建产物（保留源码）
 clean:
-	rm -rf $(BUILD_DIR) $(DMG_DIR)
-	@echo "Cleaned build artifacts"
+	rm -rf "$(BUILD_DIR)" "$(DMG_DIR)" .build
+	@echo "cleaned"
+
+help:
+	@echo ""
+	@echo "  make build   只编译二进制（快，用于验证编译）"
+	@echo "  make app     编译 + 组装 .app + 签名（首次跑用这个）"
+	@echo "  make run     编译 + 组装 + 直接启动"
+	@echo "  make dmg     编译 + .app + 打包 DMG 分发包"
+	@echo "  make test    运行 swift test"
+	@echo "  make clean   删除 build/ dist/ .build/"
+	@echo ""
+	@echo "  当前版本: v$(VERSION)"
+	@echo ""

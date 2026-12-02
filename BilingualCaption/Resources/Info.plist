@@ -7,7 +7,7 @@
 	<key>CFBundleExecutable</key>
 	<string>BilingualCaption</string>
 	<key>CFBundleGetInfoString</key>
-	<string>会议同译助手 (Parlavox) v0.3.1</string>
+	<string>会议同译助手 (Parlavox) v0.4.0</string>
 	<key>CFBundleIdentifier</key>
 	<string>com.bilingual.caption</string>
 	<key>CFBundleName</key>
@@ -15,9 +15,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.9.2</string>
+	<string>0.4.0</string>
 	<key>CFBundleVersion</key>
-	<string>92</string>
+	<string>40</string>
 	<key>LSApplicationCategoryType</key>
 	<string>public.app-category.productivity</string>
 	<key>LSMinimumSystemVersion</key>

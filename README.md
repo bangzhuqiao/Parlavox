@@ -36,10 +36,22 @@
 ### 1. 克隆和构建
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/BilingualCaption.git
-cd BilingualCaption
-swift build -c release
+git clone https://github.com/bangzhuqiao/Parlavox.git
+cd Parlavox
+
+# 构建并打包为可运行的 .app（带 TCC 权限声明和 ad-hoc 签名）
+make app
+
+# 直接运行
+make run
+
+# 或者只验证编译（产出裸二进制，不可直接运行——无 TCC 权限）
+# swift build -c release  ← 仅用于 CI 编译检查，不能替代 make app
 ```
+
+> **注意**：`swift build` 单独跑出来的是裸二进制，没有 Info.plist bundle 结构，  
+> macOS TCC 无法授权麦克风和语音识别，录音会静默失败。  
+> 请始终用 `make app` / `make run` 启动。
 
 ### 2. 安装 Ollama（翻译功能）
 
@@ -120,10 +132,10 @@ BilingualCaption/
 欢迎 PR 和 Issue！
 
 **开发注意事项：**
-1. 不能使用 `@State`、`@Observable`、`@Model`、`#Preview`（SwiftUI 宏，CLI 工具链不支持）
-2. 使用 `@StateObject`、`@ObservedObject`、`@Published` 替代
-3. 每次修改后运行 `swift build` 验证编译
-4. 单元测试：`swift test`（14个测试用例）
+1. `@State`、`@Observable` 是标准 SwiftUI/Swift 5.9 语法，CLI 工具链**完全支持**，可以正常使用
+2. 唯一限制：`#Preview` 宏依赖 Xcode 预览运行时，SPM 工程里删掉即可
+3. 每次修改后运行 `swift build` 验证编译，`make run` 验证实际运行
+4. 单元测试：`make test`（14个测试用例）
 
 **环境搭建：**
 ```bash
