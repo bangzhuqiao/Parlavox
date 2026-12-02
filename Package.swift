@@ -29,5 +29,19 @@ let package = Package(
                 .swiftLanguageMode(.v5)
             ]
         ),
+        // 独立 target：避免与 BilingualCaptionTests 的宏 plugin 阈值冲突
+        // 运行: swift test --filter ASRPipeline
+        // 端到端: PARLAVOX_E2E=1 swift test --filter ASRPipeline
+        .testTarget(
+            name: "ASRPipelineTests",
+            dependencies: [
+                "BilingualCaption",
+                .product(name: "WhisperKit", package: "WhisperKit"),
+            ],
+            path: "ASRPipelineTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
+        ),
     ]
 )

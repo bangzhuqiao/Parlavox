@@ -47,7 +47,11 @@ final class DictationController: ObservableObject {
         statusMessage = translateAfter ? "🌐 听写中（翻译后粘贴）…" : "🎤 听写中…"
 
         recordingStartMs = Int64(Date().timeIntervalSince1970 * 1000)
-        let locale = translateAfter ? Locale(identifier: "zh-CN") : Locale(identifier: "en-US")
+        // 翻译听写固定说中文；普通听写跟随设置（dictationLocale），没设就跟系统首选语言
+        let systemIsChinese = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
+        let plainLocale = UserDefaults.standard.string(forKey: "dictationLocale")
+            ?? (systemIsChinese ? "zh-CN" : "en-US")
+        let locale = Locale(identifier: translateAfter ? "zh-CN" : plainLocale)
         let eng = SpeechAnalyzerEngine(locale: locale, channel: .local,
                                         recordingStartMs: recordingStartMs)
         eng.setResultHandler { [weak self] result in
@@ -55,7 +59,10 @@ final class DictationController: ObservableObject {
                 if result.isPartial {
                     self?.statusMessage = "🎤 \(result.text)"
                 } else {
-                    self?.collectedText = result.text
+                    // 停顿会切出多个 final，要累加，不能后一句覆盖前一句
+                    guard let self else { return }
+                    let isCJK = (result.text.unicodeScalars.first?.value ?? 0) > 0x2E80
+                    self.collectedText += (self.collectedText.isEmpty || isCJK ? "" : " ") + result.text
                 }
             }
         }
@@ -75,15 +82,9 @@ final class DictationController: ObservableObject {
               let converter = AVAudioConverter(from: inFmt, to: tgtFmt) else { return }
 
         inputNode.installTap(onBus: 0, bufferSize: 4096, format: inFmt) { [weak self] buf, _ in
-            let fc = AVAudioFrameCount(Double(buf.frameLength) * 16000.0 / inFmt.sampleRate)
-            guard fc > 0,
-                  let conv = AVAudioPCMBuffer(pcmFormat: tgtFmt, frameCapacity: fc) else { return }
-            var err: NSError?
-            converter.convert(to: conv, error: &err) { _, st in st.pointee = .haveData; return buf }
-            if err == nil {
-                let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-                Task { [weak self] in await self?.engine?.feed(audioBuffer: conv, absoluteStartMs: nowMs) }
-            }
+            guard let conv = AudioResampler.convert(buf, using: converter, to: tgtFmt) else { return }
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            Task { [weak self] in await self?.engine?.feed(audioBuffer: conv, absoluteStartMs: nowMs) }
         }
         try? dictAudioEngine.start()
     }
@@ -97,6 +98,8 @@ final class DictationController: ObservableObject {
         dictAudioEngine.stop()
         await engine?.stop()
         engine = nil
+        // 最后一句的 final 是经 Task{@MainActor} 回来的，让它先落到 collectedText
+        try? await Task.sleep(nanoseconds: 80_000_000)
 
         var text = collectedText.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { statusMessage = ""; return }

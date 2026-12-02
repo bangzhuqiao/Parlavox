@@ -73,7 +73,8 @@ final class RecognitionSettingsState: ObservableObject {
     @Published var speakerIdentification: Bool
     @Published var echoCancellation: Bool
     init() {
-        speakerIdentification = UserDefaults.standard.bool(forKey: "speakerIdentification")
+        // 没设置过时默认开，和 ASREngineManager 的默认值保持一致
+        speakerIdentification = UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
         echoCancellation = UserDefaults.standard.bool(forKey: "echoCancellation")
     }
 }
