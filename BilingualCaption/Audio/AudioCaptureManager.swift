@@ -127,7 +127,10 @@ final class AudioCaptureManager: ObservableObject {
         // Trigger pyannote diarization on the saved audio if available
         if PyannoteService.shared.isReady,
            let audioPath = recorder.sessionAudioURL()?.path {
-            PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: 3)
+            // 先注册期望路径（防旧会话结果写入新会话），再触发 diarize
+            // numSpeakers: nil = 由 pyannote 自动检测人数，不再硬编码 3 人
+            asrManager?.expectDiarization(for: audioPath)
+            PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: nil)
         }
     }
 }

@@ -100,6 +100,21 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         bufferLock.withLock { audioBuffer = [] }
     }
 
+    /// 停止录音前调用：把 buffer 中尚未触发静音切断的尾部语音转写为 final。
+    /// 不清 isRunning（实例保持热备）；由 ASREngineManager.stop() 在创建笔记前调用，
+    /// 否则录音结尾（未达静音阈值的最后一段话）会被直接丢弃。
+    func flushFinal() async {
+        guard isRunning else { return }
+        let flushedEnd = await runTranscription(isPartial: false)
+        bufferLock.withLock {
+            audioBuffer = []
+            if let flushedEnd { bufferStartSample = flushedEnd }
+            silenceSampleCount = 0
+            isTranscribing = false
+        }
+        lastPartialTime = Date()
+    }
+
     func transcribeAudio(_ samples: [Float], language: String = "") async throws -> String {
         guard let wk = whisperKit else {
             throw NSError(domain: "WhisperKit", code: 1,
@@ -140,10 +155,20 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         }
 
         if decision.runFinal {
-            await runTranscription(isPartial: false)
+            let flushedEnd = await runTranscription(isPartial: false)
             bufferLock.withLock {
-                bufferStartSample = totalSamplesReceived
-                audioBuffer = []
+                if let flushedEnd {
+                    // 只移除已转写的前缀，保留转写期间新进入的样本（防丢音）
+                    let flushedCount = flushedEnd - bufferStartSample
+                    if flushedCount >= audioBuffer.count {
+                        audioBuffer = []
+                    } else if flushedCount > 0 {
+                        audioBuffer = Array(audioBuffer.suffix(audioBuffer.count - flushedCount))
+                    }
+                    bufferStartSample = max(bufferStartSample, flushedEnd)
+                } else {
+                    audioBuffer = []
+                }
                 silenceSampleCount = 0
                 isTranscribing = false
             }
@@ -157,10 +182,14 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     // MARK: - Transcription
 
-    private func runTranscription(isPartial: Bool) async {
+    /// 转写 buffer（final=全部，partial=最近滑动窗口）。
+    /// 返回已转写样本的终点（累计帧号），供调用方精确移除已转写前缀，防止
+    /// 转写期间新进入的音频被一并清空；snapshot 为空时返回 nil。
+    @discardableResult
+    private func runTranscription(isPartial: Bool) async -> Int? {
         // Snapshot buffer under lock — transcription itself runs without holding lock
-        let (samples, segmentStartSample, currentTotal): ([Float], Int, Int) = bufferLock.withLock {
-            guard !audioBuffer.isEmpty else { return ([], 0, 0) }
+        let snapshot: ([Float], Int, Int)? = bufferLock.withLock {
+            guard !audioBuffer.isEmpty else { return nil }
             if isPartial {
                 let windowCount = min(audioBuffer.count, Int(sampleRate * partialWindowSec))
                 return (Array(audioBuffer.suffix(windowCount)),
@@ -170,7 +199,8 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
                 return (audioBuffer, bufferStartSample, totalSamplesReceived)
             }
         }
-        guard !samples.isEmpty, let wk = whisperKit else { return }
+        guard let (samples, segmentStartSample, currentTotal) = snapshot,
+              let wk = whisperKit else { return nil }
 
         let options = DecodingOptions(
             task: .transcribe,
@@ -187,7 +217,8 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             let results = try await wk.transcribe(audioArray: samples, decodeOptions: options)
             let text = results.compactMap { $0.text }.joined(separator: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !text.isEmpty else { return }
+            // 无文本也返回终点：这段音频已处理（多为纯静音/噪声），调用方照常移除前缀
+            guard !text.isEmpty else { return currentTotal }
 
             // P1-1: Frame-driven timestamps
             let startMs = Int64(segmentStartSample) * 1000 / Int64(sampleRate)
@@ -204,8 +235,11 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
                 channel: channel
             )
             resultHandler?(asr)
+            return currentTotal
         } catch {
             onError?("WhisperKit error: \(error.localizedDescription)")
+            // 转写失败同样返回终点，避免失败段无限滞留导致 buffer 膨胀
+            return currentTotal
         }
     }
 }

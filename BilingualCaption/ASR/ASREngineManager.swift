@@ -45,8 +45,9 @@ enum MeetingMode: String, CaseIterable, Identifiable {
         }
     }
 
-    // Only English meeting mode calls Ollama for translation
-    var needsTranslation: Bool { self == .english }
+    // 中文会议不翻译；中英/英文会议都需要（中英会议正是双语字幕核心场景，
+    // 方向按每段实际语言判断，见 handleASRResult 的 CJK 兜底逻辑）
+    var needsTranslation: Bool { self != .chinese }
 
     // Map to legacy LanguageMode for compatibility
     var languageMode: LanguageMode {
@@ -88,6 +89,14 @@ final class ASREngineManager: ObservableObject {
         // Default true if never set
         UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
     }
+
+    // 期望收到 diarization 结果的音频路径（防止旧会话结果写入新会话）
+    private var expectedDiarizationPath: String?
+    // 本次录音自动创建的笔记 id（pyannote 异步返回后回填说话人标签）
+    private var lastRecordingNoteId: UUID?
+
+    /// 注册期望的 diarization 音频路径（AudioCaptureManager 在触发 diarize 前调用）
+    func expectDiarization(for path: String) { expectedDiarizationPath = path }
 
     private var partialEngine: (any ASREngine)?
     private var languageDetectionBuffer: [ASRResult] = []
@@ -188,6 +197,8 @@ final class ASREngineManager: ObservableObject {
         currentSpeaker = speakerNames[0]
         languageDetectionBuffer = []
         isDetectingLanguage = false   // 3模式不再需要自动语言探测
+        expectedDiarizationPath = nil
+        lastRecordingNoteId = nil
         debugLog = []
 
         log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
@@ -246,7 +257,12 @@ final class ASREngineManager: ObservableObject {
         // pyannote 注册回调（启动由外部调用 PyannoteService.shared.start()）
         PyannoteService.shared.onDiarizationResult = { [weak self] audioPath, speakers in
             Task { @MainActor in
-                self?.applyDiarizationResult(speakers)
+                // 校验音频路径，防止旧会话的异步结果写入新会话的字幕
+                guard let self, self.expectedDiarizationPath == audioPath else {
+                    self?.log("pyannote 结果路径不匹配，已丢弃（旧会话结果）")
+                    return
+                }
+                self.applyDiarizationResult(speakers)
             }
         }
     }
@@ -254,6 +270,10 @@ final class ASREngineManager: ObservableObject {
     func stop() async {
         isRecording = false
         log("停止录制")
+
+        // 先把 Whisper buffer 中未触发静音切断的尾部语音转写为 final
+        // （否则录音结尾最后一段话会被直接丢弃，笔记缺尾）
+        await whisperEngine?.flushFinal()
 
         // 录音结束自动创建笔记
         // 优先用 Whisper final；若 Whisper 未加载完（录音过短）则用 partial 中最后有文字的内容兜底
@@ -269,6 +289,7 @@ final class ASREngineManager: ObservableObject {
                 durationSeconds: durationSec,
                 languageMode: langMode
             )
+            lastRecordingNoteId = note.id
             let quality = finalSegs.isEmpty ? "（partial 兜底，Whisper 未加载完）" : ""
             log("笔记已自动保存: \"\(note.title)\"\(quality) → 会议录音文件夹")
         } else {
@@ -302,6 +323,11 @@ final class ASREngineManager: ObservableObject {
             }
         }
         log("pyannote 完成，识别到 \(Set(speakers.map(\.label)).count) 个说话人")
+        // 笔记创建早于 pyannote 返回：回填说话人标签到已保存的笔记
+        if let noteId = lastRecordingNoteId {
+            NotesManager.shared.refreshNoteSpeakers(noteId: noteId, segments: segments)
+            log("笔记说话人标签已回填")
+        }
     }
 
     private func speakerOverlap(_ turn: SpeakerTurn, start: Double, end: Double) -> Double {
@@ -344,8 +370,10 @@ final class ASREngineManager: ObservableObject {
                 segments[idx].absoluteEndMs = result.endMs
             } else {
                 let gap = result.startMs - lastFinalEndMs
-                // P1-8: partial 路径与 final 路径统一检查说话人识别开关
-                if speakerIdentificationEnabled && lastFinalEndMs > 0 && gap > speakerPauseThresholdMs {
+                // Whisper partial 不触发换人：其时间轴是帧驱动，与 SF partial 墙钟估算不同步，
+                // 双引擎 partial 交错会造成说话人误判；换人只由 SF partial / final 路径触发
+                if !result.engine.hasPrefix("WhisperKit"),
+                   speakerIdentificationEnabled && lastFinalEndMs > 0 && gap > speakerPauseThresholdMs {
                     currentSpeakerIndex += 1
                 }
                 var seg = TranscriptSegment(channel: result.channel, type: .partial,

@@ -94,6 +94,25 @@ final class NotesManager: ObservableObject {
         saveNote(note)
     }
 
+    /// pyannote 异步返回后，用最新 segments 回填笔记的说话人标签。
+    /// 笔记在录音停止时即创建，而 diarization 可能数秒后才完成。
+    func refreshNoteSpeakers(noteId: UUID, segments: [TranscriptSegment]) {
+        guard let idx = notes.firstIndex(where: { $0.id == noteId }) else { return }
+        var note = notes[idx]
+        note.segments = segments
+            .filter { $0.type == .final && !$0.originalText.isEmpty }
+            .map { seg in
+                NoteSegment(
+                    timestampMs: seg.absoluteStartMs,
+                    speaker: seg.speakerLabel ?? seg.displaySpeaker,
+                    originalText: seg.originalText,
+                    translatedText: seg.translatedText
+                )
+            }
+        notes[idx] = note
+        saveNote(note)
+    }
+
     func deleteNote(_ note: AppNote) {
         notes.removeAll { $0.id == note.id }
         if selectedNoteId == note.id { selectedNoteId = nil }
