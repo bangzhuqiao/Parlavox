@@ -20,14 +20,18 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     private(set) var isRunning = false
 
     // MARK: - Audio buffer (Float32, 16 kHz mono)
+    // NSLock guards all audioBuffer / sample-counter mutations.
+    // Multiple Task{}s from AudioCaptureManager tap can call feed() concurrently;
+    // Array.append is NOT thread-safe — data race → EXC_BREAKPOINT/malloc fault.
+    private let bufferLock = NSLock()
     private var audioBuffer: [Float] = []
     private let sampleRate: Double = 16_000
 
-    // P1-1: Frame-driven timestamps — cumulative sample counts since beginSession()
+    // P1-1: Frame-driven timestamps
     private var totalSamplesReceived: Int = 0
     private var bufferStartSample: Int = 0
 
-    // P1-7: VAD reads from UserDefaults so Settings sliders take real effect
+    // P1-7: VAD — reads from UserDefaults (settings sliders)
     private var silenceSampleCount = 0
     private var silenceEnergyThreshold: Float {
         let v = UserDefaults.standard.float(forKey: "vadThreshold")
@@ -38,7 +42,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         return Int(max(300, ms > 0 ? ms : 800) / 1000.0 * sampleRate)
     }
 
-    // P1-2: Partial — sliding window (last 8 s), skip if previous transcription still running
+    // P1-2: Partial — sliding window, skip-if-running
     private var lastPartialTime: Date = Date()
     private var isTranscribing = false
     private let partialWindowSec: Double = 8.0
@@ -73,22 +77,27 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     }
 
     /// Reset session state when reusing a prewarmed instance.
-    /// Must call before each new recording to clear residual audio and reset timestamps.
+    /// Clears residual audio from previous recording and resets frame counters.
     func beginSession() {
-        audioBuffer = []
-        totalSamplesReceived = 0
-        bufferStartSample = 0
-        silenceSampleCount = 0
+        bufferLock.withLock {
+            audioBuffer = []
+            totalSamplesReceived = 0
+            bufferStartSample = 0
+            silenceSampleCount = 0
+            isTranscribing = false
+        }
         lastPartialTime = Date()
-        isTranscribing = false
     }
 
     func stop() async {
         isRunning = false
-        if audioBuffer.count > Int(sampleRate * 0.3) {
+        let shouldFlush = bufferLock.withLock {
+            audioBuffer.count > Int(sampleRate * 0.3)
+        }
+        if shouldFlush {
             await runTranscription(isPartial: false)
         }
-        audioBuffer = []
+        bufferLock.withLock { audioBuffer = [] }
     }
 
     func transcribeAudio(_ samples: [Float], language: String = "") async throws -> String {
@@ -107,36 +116,41 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     func feed(audioBuffer buf: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
         guard isRunning, let channelData = buf.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(buf.frameLength)))
-        audioBuffer.append(contentsOf: samples)
-        totalSamplesReceived += samples.count
 
-        // Energy-based silence detection (sample-accurate, not chunk-count)
-        let energy = samples.map { $0 * $0 }.reduce(0, +) / Float(max(samples.count, 1))
-        if energy < silenceEnergyThreshold {
-            silenceSampleCount += samples.count
-        } else {
-            silenceSampleCount = 0
+        // All buffer mutations + condition checks under lock to prevent data races
+        struct Decision { var runPartial = false; var runFinal = false }
+        let decision: Decision = bufferLock.withLock {
+            audioBuffer.append(contentsOf: samples)
+            totalSamplesReceived += samples.count
+
+            let energy = samples.map { $0 * $0 }.reduce(0, +) / Float(max(samples.count, 1))
+            if energy < silenceEnergyThreshold { silenceSampleCount += samples.count }
+            else { silenceSampleCount = 0 }
+
+            var d = Decision()
+            d.runFinal = (silenceSampleCount >= silenceSamplesNeeded
+                          || Double(audioBuffer.count) / sampleRate >= 25)
+                         && audioBuffer.count > Int(sampleRate * 0.3)
+            d.runPartial = !isTranscribing
+                           && Date().timeIntervalSince(lastPartialTime) >= 2.0
+                           && audioBuffer.count > Int(sampleRate * 1.0)
+                           && !d.runFinal
+            if d.runPartial || d.runFinal { isTranscribing = true }
+            return d
         }
 
-        let isSilent = silenceSampleCount >= silenceSamplesNeeded
-        let isBufferFull = Double(audioBuffer.count) / sampleRate >= 25
-
-        // Partial preview: sliding window, skip if previous transcription not finished (P1-2)
-        if !isTranscribing,
-           Date().timeIntervalSince(lastPartialTime) >= 2.0,
-           audioBuffer.count > Int(sampleRate * 1.0) {
-            isTranscribing = true
-            await runTranscription(isPartial: true)
-            isTranscribing = false
-            lastPartialTime = Date()
-        }
-
-        // Final: flush on silence or buffer overflow
-        if (isSilent || isBufferFull), audioBuffer.count > Int(sampleRate * 0.3) {
+        if decision.runFinal {
             await runTranscription(isPartial: false)
-            bufferStartSample = totalSamplesReceived
-            audioBuffer = []
-            silenceSampleCount = 0
+            bufferLock.withLock {
+                bufferStartSample = totalSamplesReceived
+                audioBuffer = []
+                silenceSampleCount = 0
+                isTranscribing = false
+            }
+            lastPartialTime = Date()
+        } else if decision.runPartial {
+            await runTranscription(isPartial: true)
+            bufferLock.withLock { isTranscribing = false }
             lastPartialTime = Date()
         }
     }
@@ -144,19 +158,19 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     // MARK: - Transcription
 
     private func runTranscription(isPartial: Bool) async {
-        guard let wk = whisperKit, !audioBuffer.isEmpty else { return }
-
-        // P1-2: Sliding window for partial — only last 8 seconds (O(1) cost, not O(n²))
-        let samples: [Float]
-        let segmentStartSample: Int
-        if isPartial {
-            let windowCount = min(audioBuffer.count, Int(sampleRate * partialWindowSec))
-            samples = Array(audioBuffer.suffix(windowCount))
-            segmentStartSample = totalSamplesReceived - windowCount
-        } else {
-            samples = audioBuffer
-            segmentStartSample = bufferStartSample
+        // Snapshot buffer under lock — transcription itself runs without holding lock
+        let (samples, segmentStartSample, currentTotal): ([Float], Int, Int) = bufferLock.withLock {
+            guard !audioBuffer.isEmpty else { return ([], 0, 0) }
+            if isPartial {
+                let windowCount = min(audioBuffer.count, Int(sampleRate * partialWindowSec))
+                return (Array(audioBuffer.suffix(windowCount)),
+                        totalSamplesReceived - windowCount,
+                        totalSamplesReceived)
+            } else {
+                return (audioBuffer, bufferStartSample, totalSamplesReceived)
+            }
         }
+        guard !samples.isEmpty, let wk = whisperKit else { return }
 
         let options = DecodingOptions(
             task: .transcribe,
@@ -171,15 +185,13 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
         do {
             let results = try await wk.transcribe(audioArray: samples, decodeOptions: options)
-            let text = results
-                .compactMap { $0.text }
-                .joined(separator: " ")
+            let text = results.compactMap { $0.text }.joined(separator: " ")
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
 
-            // P1-1: Frame-driven timestamps — no wall-clock guessing
+            // P1-1: Frame-driven timestamps
             let startMs = Int64(segmentStartSample) * 1000 / Int64(sampleRate)
-            let endMs   = Int64(totalSamplesReceived) * 1000 / Int64(sampleRate)
+            let endMs   = Int64(currentTotal) * 1000 / Int64(sampleRate)
 
             let asr = ASRResult(
                 text: text,

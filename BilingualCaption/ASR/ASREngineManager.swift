@@ -215,20 +215,24 @@ final class ASREngineManager: ObservableObject {
         isRecording = false
         log("停止录制")
 
-        // 录音结束自动创建笔记（双语内容）
+        // 录音结束自动创建笔记
+        // 优先用 Whisper final；若 Whisper 未加载完（录音过短）则用 partial 中最后有文字的内容兜底
         let finalSegs = segments.filter { $0.type == .final && !$0.originalText.isEmpty }
-        log("停止时 final 段落数: \(finalSegs.count)，total segments: \(segments.count)")
-        if !finalSegs.isEmpty {
+        let partialSegs = segments.filter { $0.type == .partial && !$0.originalText.isEmpty }
+        let segsToSave = finalSegs.isEmpty ? partialSegs : finalSegs
+        log("停止时 final=\(finalSegs.count) partial=\(partialSegs.count) total=\(segments.count)")
+        if !segsToSave.isEmpty {
             let durationSec = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
             let langMode = currentLanguageMode == .chinesePrimary ? "zh→en" : "en→zh"
             let note = NotesManager.shared.createNoteFromRecording(
-                segments: finalSegs,
+                segments: segsToSave,
                 durationSeconds: durationSec,
                 languageMode: langMode
             )
-            log("笔记已自动保存: \"\(note.title)\" → 会议录音文件夹")
+            let quality = finalSegs.isEmpty ? "（partial 兜底，Whisper 未加载完）" : ""
+            log("笔记已自动保存: \"\(note.title)\"\(quality) → 会议录音文件夹")
         } else {
-            log("⚠️ 无 final 段落，不创建笔记（请检查 ASR 是否正常工作）")
+            log("⚠️ 无任何段落，不创建笔记（录音时间太短或麦克风无声）")
         }
 
         // 停止 SF partial 引擎（每次录音重建）
@@ -336,10 +340,20 @@ final class ASREngineManager: ObservableObject {
             if translationEnabled || UserDefaults.standard.bool(forKey: "textCleanup") {
                 let segId = finalSegId
                 let textToTranslate = text
-                // P1-5: 翻译方向按段级实际语言，不再强依赖全局 languageMode
+                // 翻译方向：优先用 WhisperKit detectedLanguage，
+                // SF 引擎返回的是 locale.identifier（非实际语言），改用文本 CJK 比例兜底
                 let detectedLang = result.detectedLanguage ?? ""
-                let direction: String = (detectedLang.hasPrefix("zh") || detectedLang.hasPrefix("cmn"))
-                    ? "zh→en" : "en→zh"
+                let isChineseEngine = detectedLang == "zh-CN" || detectedLang == "zh_CN"
+                let direction: String
+                if !isChineseEngine && (detectedLang.hasPrefix("zh") || detectedLang.hasPrefix("cmn")) {
+                    direction = "zh→en"   // WhisperKit 确认中文
+                } else if !isChineseEngine && !detectedLang.isEmpty {
+                    direction = "en→zh"   // WhisperKit 确认非中文
+                } else {
+                    // SF 引擎或 detectedLanguage 为空：用文本 CJK 字符比例判断
+                    let cjk = text.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
+                    direction = (Double(cjk) / Double(max(text.count, 1)) > 0.25) ? "zh→en" : "en→zh"
+                }
                 let doCleanup = UserDefaults.standard.bool(forKey: "textCleanup")
                 Task {
                     // P1-6: cleanup 与翻译并发执行，不再串行两次 LLM 调用
