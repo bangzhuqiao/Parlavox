@@ -116,7 +116,8 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         if #available(macOS 11.0, *) { request.addsPunctuation = true }
-        if rec.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
+        // 不强制 on-device：Apple 的 on-device session 有严格内部超时（约 20-60s），
+        // 超时后 task 静默死亡，导致长录音中途完全不出字。
         request.contextualStrings = DictionaryManager.shared.allWords
         recognitionRequest = request
         taskStartDate = Date()
@@ -172,13 +173,18 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
     }
 
-    /// 自己切句模式下的兜底：一句话说太久强制切一次（每 5s 检查一次）
+    /// 自己切句模式下的兜底：一句话说太久强制切一次（每 5s 检查一次）。
+    /// 非 selfSegmentation 模式下每 45s 也强制刷新 task，防止 Apple 内部 session 超时后静默死亡。
     private func scheduleReset() {
         restartWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isRunning else { return }
-            if self.selfSegmentation, Date().timeIntervalSince(self.taskStartDate) >= self.maxSpeechSec - 0.5 {
+            guard let self, self.isRunning, let rec = self.recognizer, rec.isAvailable else { return }
+            let taskAge = Date().timeIntervalSince(self.taskStartDate)
+            if self.selfSegmentation, taskAge >= self.maxSpeechSec - 0.5 {
                 self.resetUtterance(emitFinal: true)
+            } else if !self.selfSegmentation, taskAge >= 45 {
+                // Whisper 接管期间 SF 不切句，但要定期重建 task 防苹果内部超时
+                self.startNewTask(with: rec)
             }
             self.scheduleReset()
         }

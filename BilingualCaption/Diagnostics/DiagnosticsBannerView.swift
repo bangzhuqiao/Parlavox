@@ -46,49 +46,41 @@ struct DiagnosticsBannerView: View {
     }
 }
 
-// WhisperKit 加载横幅（嵌入字幕视图顶部）——含真实下载进度
-struct WhisperLoadingBanner: View {
+// 右上角小浮标：不遮字幕，仅在加载/下载时显示
+struct WhisperLoadingChip: View {
     @StateObject private var monitor = WhisperDownloadMonitor.shared
 
     var body: some View {
-        VStack(spacing: 4) {
-            HStack(spacing: 8) {
-                if monitor.isDownloading {
-                    Image(systemName: "arrow.down.circle.fill")
-                        .foregroundColor(.white).font(.caption)
-                } else {
-                    ProgressView().scaleEffect(0.6).tint(.white)
-                }
-                Text(monitor.isDownloading ? "正在下载 Whisper 模型" : "Whisper 模型加载中")
-                    .font(.caption.bold()).foregroundColor(.white)
-                Spacer()
-                Text(monitor.statusText)
-                    .font(.caption2.monospaced()).foregroundColor(.white.opacity(0.9))
-            }
-
+        HStack(spacing: 6) {
             if monitor.isDownloading {
-                // 真实下载进度条
-                GeometryReader { geo in
-                    ZStack(alignment: .leading) {
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.white.opacity(0.3))
-                        RoundedRectangle(cornerRadius: 2)
-                            .fill(Color.white)
-                            .frame(width: geo.size.width * monitor.downloadProgress)
+                // 下载中：显示进度
+                VStack(alignment: .trailing, spacing: 2) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.down.circle")
+                            .font(.caption2)
+                        Text("下载 Whisper \(monitor.statusText)")
+                            .font(.caption2.monospacedDigit())
                     }
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.secondary.opacity(0.3))
+                            Capsule().fill(Color.accentColor)
+                                .frame(width: geo.size.width * monitor.downloadProgress)
+                        }
+                    }
+                    .frame(width: 120, height: 3)
                 }
-                .frame(height: 4)
-
-                HStack {
-                    Text(monitor.downloadedText)
-                    Spacer()
-                    Text(monitor.etaText)
-                }
-                .font(.caption2).foregroundColor(.white.opacity(0.8))
+            } else {
+                // 编译/加载中：简单转圈
+                ProgressView().scaleEffect(0.55).frame(width: 14, height: 14)
+                Text("精确模型加载中…")
+                    .font(.caption2)
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(Color.orange.opacity(0.9))
+        .foregroundStyle(.secondary)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
         .onAppear { monitor.startMonitoring() }
         .onDisappear { monitor.stopMonitoring() }
     }

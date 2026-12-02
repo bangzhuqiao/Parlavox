@@ -49,7 +49,28 @@ struct AppContentView: View {
         }
         .frame(minWidth: 800, minHeight: 500)
         .overlay(alignment: .top) { DiagnosticsBannerView() }
+        .overlay(alignment: .bottom) {
+            if floatingState.showNoteSavedToast {
+                NoteSavedToast { navState.selected = .notes }
+                    .padding(.bottom, 20)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+        }
+        .animation(.spring(duration: 0.3), value: floatingState.showNoteSavedToast)
         .onAppear { Task { await StartupDiagnostics.shared.runAll() } }
+        .onChange(of: captureManager.isRecording) { _, isRecording in
+            // 停止录音后，延迟 1s（等笔记创建完成）显示 toast
+            if !isRecording {
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_200_000_000)
+                    if !NotesManager.shared.notes.isEmpty {
+                        floatingState.showNoteSavedToast = true
+                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                        floatingState.showNoteSavedToast = false
+                    }
+                }
+            }
+        }
     }
 
     private func saveNote() {
@@ -75,17 +96,21 @@ struct SubtitleContentView: View {
     @EnvironmentObject var asrManager: ASREngineManager
 
     var body: some View {
-        VStack(spacing: 0) {
-            RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
-
-            if captureManager.isRecording && !asrManager.whisperLoaded {
-                WhisperLoadingBanner()
+        ZStack(alignment: .topTrailing) {
+            VStack(spacing: 0) {
+                RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
+                SubtitleScrollView(segments: asrManager.segments)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            SubtitleScrollView(segments: asrManager.segments)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            // Whisper 加载中：右上角小浮标，不遮挡字幕
+            if captureManager.isRecording && !asrManager.whisperLoaded {
+                WhisperLoadingChip()
+                    .padding(.top, 8).padding(.trailing, 12)
+                    .transition(.opacity.combined(with: .scale(scale: 0.9, anchor: .topTrailing)))
+            }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
 
@@ -211,6 +236,32 @@ final class FloatingPanelState: ObservableObject {
         }
     }
     @Published var isSaving = false
+    @Published var showNoteSavedToast = false
+}
+
+// MARK: - 笔记保存成功 Toast
+struct NoteSavedToast: View {
+    let onViewTapped: () -> Void
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: "checkmark.circle.fill")
+                .foregroundStyle(.green)
+                .font(.body)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("笔记已保存").font(.subheadline.bold())
+                Text("自动保存到会议录音文件夹").font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+            Button("查看") { onViewTapped() }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+        }
+        .padding(.horizontal, 16).padding(.vertical, 10)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+        .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
+        .padding(.horizontal, 20)
+    }
 }
 
 // MARK: - Export Menu
