@@ -49,22 +49,12 @@ enum MeetingMode: String, CaseIterable, Identifiable {
     // 方向按每段实际语言判断，见 handleASRResult 的 CJK 兜底逻辑）
     var needsTranslation: Bool { self != .chinese }
 
-    // Map to legacy LanguageMode for compatibility
-    var languageMode: LanguageMode {
-        switch self {
-        case .chinese:   return .chinesePrimary
-        case .bilingual: return .bilingual
-        case .english:   return .englishPrimary
-        }
-    }
 }
 
 @MainActor
 final class ASREngineManager: ObservableObject {
     @Published var segments: [TranscriptSegment] = []
-    @Published var currentLanguageMode: LanguageMode = .auto
     @Published var currentMeetingMode: MeetingMode = .english  // 当前录音模式
-    @Published var isDetectingLanguage = false
 
     // 实时调试日志（显示在 App 内调试面板）
     @Published var debugLog: [String] = []
@@ -84,7 +74,8 @@ final class ASREngineManager: ObservableObject {
         didSet { currentSpeaker = speakerNames[currentSpeakerIndex % speakerNames.count] }
     }
     @Published var currentSpeaker: String = "Speaker A"
-    private let speakerPauseThresholdMs: Int64 = 2000
+    // 读取 SettingsManager，确保 Settings 滑块设置立即生效
+    private var speakerPauseThresholdMs: Int64 { Int64(SettingsManager.shared.speakerPauseMs) }
     private var speakerIdentificationEnabled: Bool {
         // Default true if never set
         UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
@@ -99,7 +90,6 @@ final class ASREngineManager: ObservableObject {
     func expectDiarization(for path: String) { expectedDiarizationPath = path }
 
     private var partialEngine: (any ASREngine)?
-    private var languageDetectionBuffer: [ASRResult] = []
     private var recordingStartMs: Int64 = 0
     @Published private(set) var isRecording = false
 
@@ -165,29 +155,10 @@ final class ASREngineManager: ObservableObject {
         return engine
     }
 
-    func switchLanguageMode(_ mode: LanguageMode) {
-        currentLanguageMode = mode
-        languageDetectionBuffer = []
-        log("切换 LanguageMode: \(mode.rawValue), isRecording=\(isRecording)")
-        guard isRecording else { return }
-        let oldEngine = partialEngine
-        Task { await oldEngine?.stop() }
-        let newEngine = makeSFEngine(meetingMode: currentMeetingMode)
-        partialEngine = newEngine
-        Task {
-            do {
-                try await newEngine.start()
-            } catch {
-                log("引擎重启失败: \(error.localizedDescription)")
-            }
-        }
-    }
-
     // MARK: - Lifecycle
 
     func start(recordingStartMs: Int64, meetingMode: MeetingMode) async throws {
         currentMeetingMode = meetingMode
-        currentLanguageMode = meetingMode.languageMode
         self.recordingStartMs = recordingStartMs
         self.isRecording = true
         segments = []
@@ -195,8 +166,6 @@ final class ASREngineManager: ObservableObject {
         lastFinalEndMs = 0
         currentSpeakerIndex = 0
         currentSpeaker = speakerNames[0]
-        languageDetectionBuffer = []
-        isDetectingLanguage = false   // 3模式不再需要自动语言探测
         expectedDiarizationPath = nil
         lastRecordingNoteId = nil
         debugLog = []
@@ -283,7 +252,7 @@ final class ASREngineManager: ObservableObject {
         log("停止时 final=\(finalSegs.count) partial=\(partialSegs.count) total=\(segments.count)")
         if !segsToSave.isEmpty {
             let durationSec = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
-            let langMode = currentLanguageMode == .chinesePrimary ? "zh→en" : "en→zh"
+            let langMode = currentMeetingMode.displayName
             let note = NotesManager.shared.createNoteFromRecording(
                 segments: segsToSave,
                 durationSeconds: durationSec,
@@ -354,15 +323,6 @@ final class ASREngineManager: ObservableObject {
     private func handleASRResult(_ result: ASRResult, isPartial: Bool) async {
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
-
-        // P1-3: 收 partial + final 均计入语言探测（原来只收 final，连续讲话 20s 内永不触发）
-        if isDetectingLanguage {
-            languageDetectionBuffer.append(result)
-            let totalText = languageDetectionBuffer.map(\.text).joined()
-            if totalText.count > 80 || result.endMs >= 10_000 {
-                await finalizeLanguageDetection()
-            }
-        }
 
         if isPartial {
             if let pid = currentPartialId, let idx = segments.firstIndex(where: { $0.id == pid }) {
@@ -451,18 +411,6 @@ final class ASREngineManager: ObservableObject {
                 }
             }
         }
-    }
-
-    private func finalizeLanguageDetection() async {
-        isDetectingLanguage = false
-        let allText = languageDetectionBuffer.map(\.text).joined()
-        let cjk = allText.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
-        let ratio = allText.isEmpty ? 0.0 : Double(cjk) / Double(allText.count)
-        let mode: LanguageMode = ratio >= 0.3 ? .chinesePrimary : .englishPrimary
-        log("语言探测完成: CJK比例=\(String(format:"%.0f%%", ratio*100)), 切换→\(mode.rawValue)")
-        languageDetectionBuffer = []
-        guard mode != currentLanguageMode else { return }
-        switchLanguageMode(mode)
     }
 
     // Fix 4: Text cleanup via Ollama (strips filler words, fixes punctuation)

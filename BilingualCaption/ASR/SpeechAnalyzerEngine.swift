@@ -164,6 +164,8 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
             taskStartDate = Date()
             DispatchQueue.main.async { [weak self] in
                 guard let self, self.isRunning else { return }
+                // 先取消定时 reset，防止 feed 触发的 startNewTask 与定时器竞争产生重叠任务
+                self.restartWorkItem?.cancel()
                 self.startNewTask(with: rec)
                 self.scheduleReset()
             }
