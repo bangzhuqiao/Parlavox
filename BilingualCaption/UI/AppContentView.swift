@@ -28,97 +28,23 @@ struct AppContentView: View {
         }
         .toolbar {
             if navState.selected == .subtitle {
-                ToolbarItemGroup(placement: .navigation) {
-                    if captureManager.isRecording {
-                        // 录制中：停止按钮 + 计时 + 当前模式
-                        Button(action: stopRecording) {
-                            Label("停止录制", systemImage: "stop.circle.fill")
-                                .foregroundColor(.red)
-                        }
-                        .keyboardShortcut(".", modifiers: .command)
-
-                        Text(formatDuration(captureManager.recordingDuration))
-                            .font(.system(.body, design: .monospaced))
-                            .foregroundColor(.red)
-
-                        Text(asrManager.currentMeetingMode.displayName)
-                            .font(.caption)
-                            .padding(.horizontal, 6).padding(.vertical, 2)
-                            .background(Capsule().fill(Color.accentColor.opacity(0.15)))
-                            .foregroundColor(.accentColor)
-
-                        // Whisper 加载状态（仅录制中显示）
-                        if !asrManager.whisperLoaded {
-                            Label("Whisper 加载中", systemImage: "arrow.down.circle")
-                                .font(.caption).foregroundColor(.orange)
-                        } else {
-                            Label("Whisper ✅", systemImage: "checkmark.circle.fill")
-                                .font(.caption).foregroundColor(.green)
-                        }
-                    } else {
-                        // 未录制：3 个模式按钮
-                        ForEach(MeetingMode.allCases) { mode in
-                            Button(action: { startRecording(mode: mode) }) {
-                                Label(mode.displayName, systemImage: mode.icon)
-                            }
-                            .help(modeHelp(mode))
-                        }
-                    }
-                }
-
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if !captureManager.isRecording {
-                        if !asrManager.segments.filter({ $0.type == .final }).isEmpty {
-                            ExportMenuButton(segments: asrManager.segments)
-                            Button(action: saveNote) {
-                                Label("保存笔记", systemImage: "note.text.badge.plus")
-                            }
-                            .help("将当前字幕保存为笔记")
+                    if !asrManager.segments.filter({ $0.type == .final }).isEmpty && !captureManager.isRecording {
+                        ExportMenuButton(segments: asrManager.segments)
+                        Button(action: saveNote) {
+                            Label("保存笔记", systemImage: "note.text.badge.plus")
                         }
                     }
-
                     Toggle(isOn: $floatingState.isShowing) {
                         Label("悬浮字幕", systemImage: "rectangle.on.rectangle")
                     }
                     .toggleStyle(.button)
-                    .help("显示/隐藏悬浮字幕窗")
                 }
             }
         }
         .frame(minWidth: 800, minHeight: 500)
         .overlay(alignment: .top) { DiagnosticsBannerView() }
         .onAppear { Task { await StartupDiagnostics.shared.runAll() } }
-    }
-
-    private func startRecording(mode: MeetingMode) {
-        asrManager.currentMeetingMode = mode
-        Task {
-            do {
-                try await captureManager.startRecording()
-            } catch {
-                await MainActor.run {
-                    let alert = NSAlert()
-                    alert.messageText = "录制启动失败"
-                    alert.informativeText = error.localizedDescription +
-                        "\n\n请检查：\n• 麦克风权限（系统设置→隐私→麦克风）\n• 语音识别权限"
-                    alert.alertStyle = .warning
-                    alert.addButton(withTitle: "确定")
-                    alert.runModal()
-                }
-            }
-        }
-    }
-
-    private func stopRecording() {
-        Task { await captureManager.stopRecording() }
-    }
-
-    private func modeHelp(_ mode: MeetingMode) -> String {
-        switch mode {
-        case .chinese:   return "中文会议：纯中文识别转写，不调翻译模型 (⌘1)"
-        case .bilingual: return "中英会议：中英混合识别，原文展示，不调翻译模型 (⌘2)"
-        case .english:   return "英文会议：英文识别 + 中文翻译，需要 Ollama (⌘3)"
-        }
     }
 
     private func saveNote() {
@@ -141,18 +67,138 @@ struct AppContentView: View {
 // MARK: - Subtitle Content View (替代原来的 MainWindowView)
 
 struct SubtitleContentView: View {
+    @EnvironmentObject var captureManager: AudioCaptureManager
     @EnvironmentObject var asrManager: ASREngineManager
 
     var body: some View {
         VStack(spacing: 0) {
-            // 只在录制中且 Whisper 仍在加载时显示 banner，空闲时不打扰
+            // 录制控制区（3 模式按钮 / 录制状态栏）
+            RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
+
+            // Whisper 加载横幅：只在录制中且未加载完时显示
             if asrManager.isRecording && !asrManager.whisperLoaded {
                 WhisperLoadingBanner()
             }
+
             SubtitleScrollView(segments: asrManager.segments)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+// MARK: - 录制控制栏
+
+struct RecordingControlBar: View {
+    @ObservedObject var captureManager: AudioCaptureManager
+    @ObservedObject var asrManager: ASREngineManager
+
+    var body: some View {
+        Group {
+            if captureManager.isRecording {
+                // 录制中：状态栏
+                HStack(spacing: 12) {
+                    // 红色脉冲指示
+                    Circle()
+                        .fill(Color.red)
+                        .frame(width: 8, height: 8)
+
+                    Text(formatDuration(captureManager.recordingDuration))
+                        .font(.system(.body, design: .monospaced))
+                        .foregroundColor(.red)
+
+                    Text(asrManager.currentMeetingMode.displayName)
+                        .font(.caption)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.accentColor.opacity(0.12)))
+                        .foregroundColor(.accentColor)
+
+                    if !asrManager.whisperLoaded {
+                        Label("Whisper 加载中…", systemImage: "arrow.down.circle")
+                            .font(.caption).foregroundColor(.orange)
+                    }
+
+                    Spacer()
+
+                    Button(action: { Task { await captureManager.stopRecording() } }) {
+                        Label("停止", systemImage: "stop.circle.fill")
+                            .foregroundColor(.red)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(.red.opacity(0.15))
+                    .keyboardShortcut(".", modifiers: .command)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.04))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(.red.opacity(0.15)), alignment: .bottom)
+
+            } else {
+                // 空闲：3 个模式按钮
+                HStack(spacing: 12) {
+                    Text("选择会议类型开始录制：")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+
+                    ForEach(MeetingMode.allCases) { mode in
+                        Button(action: { startRecording(mode: mode) }) {
+                            Label(mode.displayName, systemImage: mode.icon)
+                                .frame(minWidth: 90)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.regular)
+                        .tint(modeTint(mode))
+                        .help(modeHelp(mode))
+                    }
+
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(Color(NSColor.windowBackgroundColor))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(Color(NSColor.separatorColor)), alignment: .bottom)
+            }
+        }
+    }
+
+    private func startRecording(mode: MeetingMode) {
+        asrManager.currentMeetingMode = mode
+        Task {
+            do {
+                try await captureManager.startRecording()
+            } catch {
+                await MainActor.run {
+                    let alert = NSAlert()
+                    alert.messageText = "录制启动失败"
+                    alert.informativeText = error.localizedDescription +
+                        "\n\n请检查：\n• 麦克风权限（系统设置→隐私→麦克风）\n• 语音识别权限"
+                    alert.alertStyle = .warning
+                    alert.addButton(withTitle: "确定")
+                    alert.runModal()
+                }
+            }
+        }
+    }
+
+    private func modeTint(_ mode: MeetingMode) -> Color {
+        switch mode {
+        case .chinese:   return .blue
+        case .bilingual: return .purple
+        case .english:   return .orange
+        }
+    }
+
+    private func modeHelp(_ mode: MeetingMode) -> String {
+        switch mode {
+        case .chinese:   return "中文会议：纯中文识别转写，不调翻译模型"
+        case .bilingual: return "中英会议：中英混合识别，原文展示，不调翻译模型"
+        case .english:   return "英文会议：英文识别 + 中文翻译（需要 Ollama）"
+        }
+    }
+
+    private func formatDuration(_ t: TimeInterval) -> String {
+        let m = Int(t) / 60; let s = Int(t) % 60
+        return String(format: "%02d:%02d", m, s)
     }
 }
 
