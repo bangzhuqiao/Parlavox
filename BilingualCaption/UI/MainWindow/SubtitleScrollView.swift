@@ -38,6 +38,10 @@ struct SubtitleScrollView: View {
                     scrollState.userScrolled = false
                 }
             }
+            // partial 文本变长（实时识别更新）或译文回填时，也跟着滚到底
+            .onChange(of: (segments.last?.originalText.count ?? 0) + (segments.last?.translatedText?.count ?? 0)) { _, _ in
+                if !scrollState.userScrolled { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
             .simultaneousGesture(
                 DragGesture().onChanged { _ in scrollState.userScrolled = true }
             )

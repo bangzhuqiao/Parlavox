@@ -20,12 +20,12 @@ final class AudioCaptureManager: ObservableObject {
 
     let asrManager: ASREngineManager
     private let tapBufferSize: AVAudioFrameCount = 4096
+    private var isStopping = false
 
     init(asrManager: ASREngineManager) {
         self.asrManager = asrManager
     }
 
-    // Audio recorder for session files
     let recorder = AudioFileRecorder()
 
     var recordingStartMs: Int64 {
@@ -57,83 +57,122 @@ final class AudioCaptureManager: ObservableObject {
 
         let inputNode = engine.inputNode
         let inputFormat = inputNode.outputFormat(forBus: 0)
+        guard inputFormat.sampleRate > 0, inputFormat.channelCount > 0 else {
+            throw NSError(domain: "AudioCapture", code: 3,
+                          userInfo: [NSLocalizedDescriptionKey: "没有可用的音频输入设备"])
+        }
 
         guard let converter = AVAudioConverter(from: inputFormat, to: targetFormat) else {
             throw NSError(domain: "AudioCapture", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "Cannot create audio converter"])
         }
 
-        // Start session recorder
         _ = recorder.startSession(title: "会议")
-
         recordingStartDate = Date()
         let startMs = recordingStartMs
-
         let meetingMode = asrManager.currentMeetingMode
         try await asrManager.start(recordingStartMs: startMs, meetingMode: meetingMode)
 
-        inputNode.installTap(onBus: 0, bufferSize: tapBufferSize, format: inputFormat) { [weak self] buffer, time in
-            guard let self else { return }
-            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
-
-            // Convert to 16kHz Float32
-            let frameCount = AVAudioFrameCount(
-                Double(buffer.frameLength) * self.targetFormat.sampleRate / inputFormat.sampleRate
-            )
-            guard frameCount > 0,
-                  let converted = AVAudioPCMBuffer(pcmFormat: self.targetFormat, frameCapacity: frameCount) else { return }
-
-            var error: NSError?
-            converter.convert(to: converted, error: &error) { _, outStatus in
-                outStatus.pointee = .haveData
-                return buffer
-            }
-            if error == nil, converted.frameLength > 0 {
-                let absoluteStartMs = nowMs - Int64(Double(converted.frameLength) / self.targetFormat.sampleRate * 1000)
-
-                // Feed to ASR
-                Task { @MainActor in
-                    await self.asrManager.feedAudio(buffer: converted, absoluteStartMs: absoluteStartMs)
-                }
-
-                // Record denoised audio
-                Task { @MainActor in
-                    self.recorder.appendRaw(buffer: converted)
-                }
+        // 音频经 AsyncStream 交给唯一的消费任务，保证按采集顺序送进识别引擎和录音文件
+        // 原来每个 buffer 各起一个 Task，顺序没有保证，重采样后的 buffer 可能乱序到达
+        let (stream, continuation) = AsyncStream<(AVAudioPCMBuffer, Int64)>.makeStream()
+        feedContinuation = continuation
+        feedTask = Task { @MainActor [weak self] in
+            for await (buf, ms) in stream {
+                guard let self else { return }
+                await self.asrManager.feedAudio(buffer: buf, absoluteStartMs: ms)
+                self.recorder.appendRaw(buffer: buf)
             }
         }
 
-        try engine.start()
+        let targetFmt = self.targetFormat
+        inputNode.installTap(onBus: 0, bufferSize: tapBufferSize, format: inputFormat) { buffer, _ in
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            guard let converted = AudioResampler.convert(buffer, using: converter, to: targetFmt) else { return }
+            let absoluteStartMs = nowMs - Int64(Double(converted.frameLength) / targetFmt.sampleRate * 1000)
+            continuation.yield((converted, absoluteStartMs))
+        }
+
+        do {
+            try engine.start()
+        } catch {
+            // 启动失败要完整回滚，否则 tap 残留，下次 installTap 会崩溃
+            inputNode.removeTap(onBus: 0)
+            await finishFeeding()
+            await asrManager.stop()
+            recorder.stopSession()
+            recordingStartDate = nil
+            throw error
+        }
         isRecording = true
 
         durationTimer = Timer.scheduledTimer(withTimeInterval: 0.5, repeats: true) { [weak self] _ in
             guard let self, let start = self.recordingStartDate else { return }
-            Task { @MainActor in
-                self.recordingDuration = Date().timeIntervalSince(start)
-            }
+            Task { @MainActor in self.recordingDuration = Date().timeIntervalSince(start) }
         }
     }
 
+    private var feedContinuation: AsyncStream<(AVAudioPCMBuffer, Int64)>.Continuation?
+    private var feedTask: Task<Void, Never>?
+
+    /// 关闭音频流并等已采集的 buffer 全部送完
+    private func finishFeeding() async {
+        feedContinuation?.finish()
+        feedContinuation = nil
+        await feedTask?.value
+        feedTask = nil
+    }
+
     func stopRecording() async {
-        guard isRecording else { return }
+        guard isRecording, !isStopping else { return }
+        isStopping = true
+        defer { isStopping = false }
+
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        await asrManager.stop()
         durationTimer?.invalidate()
         durationTimer = nil
+
+        // 等所有已采集 buffer 送完，再停 ASR（确保最后几帧也被处理）
+        await finishFeeding()
+        await asrManager.stop()
+
         isRecording = false
         recordingStartDate = nil
-
-        // Stop recorder
         recorder.stopSession()
 
-        // Trigger pyannote diarization on the saved audio if available
         if PyannoteService.shared.isReady,
            let audioPath = recorder.sessionAudioURL()?.path {
-            // 先注册期望路径（防旧会话结果写入新会话），再触发 diarize
-            // numSpeakers: nil = 由 pyannote 自动检测人数，不再硬编码 3 人
             asrManager.expectDiarization(for: audioPath)
             PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: nil)
         }
+    }
+}
+
+// MARK: - AudioResampler
+
+/// 输入格式 → 16kHz 单声道 Float32。
+/// 关键：输入 buffer 只能给转换器一次——旧实现每次回调都返回同一个 buffer，
+/// 重采样器要多少就重复喂多少 → 音频里混进重复片段，识别率明显下降。
+enum AudioResampler {
+    static func convert(_ buffer: AVAudioPCMBuffer, using converter: AVAudioConverter,
+                        to format: AVAudioFormat) -> AVAudioPCMBuffer? {
+        let ratio = format.sampleRate / buffer.format.sampleRate
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * ratio) + 32
+        guard buffer.frameLength > 0,
+              let out = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: capacity) else { return nil }
+        var supplied = false
+        var error: NSError?
+        let status = converter.convert(to: out, error: &error) { _, outStatus in
+            if supplied {
+                outStatus.pointee = .noDataNow
+                return nil
+            }
+            supplied = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, error == nil, out.frameLength > 0 else { return nil }
+        return out
     }
 }

@@ -12,40 +12,49 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     private var resultHandler: (@Sendable (ASRResult) -> Void)?
 
     // MARK: - Config
-    private let modelName: String
-    private let language: String
+    let modelName: String
+    /// 语言提示（"" = 自动检测）。每次录音由 beginSession 更新，
+    /// 否则预热时的语言会被写死（预热用英文 → 中文会议也按英文解码）。
+    private var language: String
 
     // MARK: - State
     private var whisperKit: WhisperKit?
     private(set) var isRunning = false
 
     // MARK: - Audio buffer (Float32, 16 kHz mono)
-    // NSLock guards all audioBuffer / sample-counter mutations.
-    // Multiple Task{}s from AudioCaptureManager tap can call feed() concurrently;
-    // Array.append is NOT thread-safe — data race → EXC_BREAKPOINT/malloc fault.
     private let bufferLock = NSLock()
     private var audioBuffer: [Float] = []
     private let sampleRate: Double = 16_000
 
-    // P1-1: Frame-driven timestamps
+    // 时间戳：相对录音开始的毫秒 = sessionBaseMs + 采样数换算
+    private var recordingStartMs: Int64 = 0
+    private var sessionBaseMs: Int64 = -1      // 第一帧到达时确定（Whisper 可能在录音中途才加载完）
     private var totalSamplesReceived: Int = 0
     private var bufferStartSample: Int = 0
 
-    // P1-7: VAD — reads from UserDefaults (settings sliders)
+    // VAD
     private var silenceSampleCount = 0
+    private var speechSampleCount = 0          // 当前缓冲里"有声"的采样数
+    private var isTranscribing = false
+    private var lastPartialTime: Date = Date()
+
+    /// 设置页的 vadThreshold 滑块是 0.3–0.7 的"灵敏度"，换算成均方能量阈值。
+    /// 原来直接把 0.5 当能量阈值用 → 所有音频都被判成静音，句子被切成 0.8s 碎片。
     private var silenceEnergyThreshold: Float {
-        let v = UserDefaults.standard.float(forKey: "vadThreshold")
-        return v > 0 ? v : 0.0005
+        let v = UserDefaults.standard.double(forKey: "vadThreshold")
+        let rms: Double
+        if v >= 0.05 { rms = 0.012 * pow(2.0, (min(v, 1.0) - 0.5) / 0.2) }  // 0.3→0.006, 0.5→0.012, 0.7→0.024
+        else if v > 0 { return Float(v) }   // 旧版直接存的能量值
+        else { rms = 0.012 }
+        return Float(rms * rms)
     }
     private var silenceSamplesNeeded: Int {
         let ms = UserDefaults.standard.double(forKey: "silenceMs")
         return Int(max(300, ms > 0 ? ms : 800) / 1000.0 * sampleRate)
     }
-
-    // P1-2: Partial — sliding window, skip-if-running
-    private var lastPartialTime: Date = Date()
-    private var isTranscribing = false
-    private let partialWindowSec: Double = 8.0
+    /// 低于此数量的"有声"采样不送 Whisper，防止静音段幻听（"谢谢观看"等）
+    private var minSpeechSamples: Int { Int(sampleRate * 0.15) }
+    private var maxBufferSamples: Int { Int(sampleRate * 25) }
 
     init(
         modelName: String = "openai_whisper-large-v3_turbo",
@@ -65,25 +74,45 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     // MARK: - Lifecycle
 
     func start() async throws {
-        let config = WhisperKitConfig(
+        // 两步加载：先试镜像，失败再试官方源
+        let official = "https://huggingface.co"
+        let preferred = DownloadMirrorManager.shared.selectedURL
+        do {
+            whisperKit = try await load(endpoint: preferred)
+        } catch {
+            guard preferred != official else { throw error }
+            onError?("镜像 \(preferred) 加载失败，改用官方源重试")
+            whisperKit = try await load(endpoint: official)
+        }
+        // CoreML 首次专门化很慢（实测 10-60s），先用 1s 静音预推理，
+        // "加载完成"才是真的能用；这期间由 SF 兜底
+        _ = try? await whisperKit?.transcribe(
+            audioArray: [Float](repeating: 0, count: Int(sampleRate)),
+            decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+        isRunning = true
+    }
+
+    private func load(endpoint: String) async throws -> WhisperKit {
+        try await WhisperKit(WhisperKitConfig(
             model: modelName,
+            modelEndpoint: endpoint,
             verbose: false,
             logLevel: .error,
             download: true
-        )
-        whisperKit = try await WhisperKit(config)
-        isRunning = true
-        beginSession()
+        ))
     }
 
-    /// Reset session state when reusing a prewarmed instance.
-    /// Clears residual audio from previous recording and resets frame counters.
-    func beginSession() {
+    /// 开始一次新的录音会话：清空残留音频，更新语言和时间基准。
+    func beginSession(language: String, recordingStartMs: Int64) {
         bufferLock.withLock {
+            self.language = language
+            self.recordingStartMs = recordingStartMs
+            sessionBaseMs = -1
             audioBuffer = []
             totalSamplesReceived = 0
             bufferStartSample = 0
             silenceSampleCount = 0
+            speechSampleCount = 0
             isTranscribing = false
         }
         lastPartialTime = Date()
@@ -91,28 +120,23 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     func stop() async {
         isRunning = false
-        let shouldFlush = bufferLock.withLock {
-            audioBuffer.count > Int(sampleRate * 0.3)
-        }
-        if shouldFlush {
-            await runTranscription(isPartial: false)
-        }
-        bufferLock.withLock { audioBuffer = [] }
+        bufferLock.withLock { audioBuffer = []; speechSampleCount = 0; silenceSampleCount = 0 }
     }
 
-    /// 停止录音前调用：把 buffer 中尚未触发静音切断的尾部语音转写为 final。
-    /// 不清 isRunning（实例保持热备）；由 ASREngineManager.stop() 在创建笔记前调用，
-    /// 否则录音结尾（未达静音阈值的最后一段话）会被直接丢弃。
-    func flushFinal() async {
-        guard isRunning else { return }
-        let flushedEnd = await runTranscription(isPartial: false)
-        bufferLock.withLock {
-            audioBuffer = []
-            if let flushedEnd { bufferStartSample = flushedEnd }
-            silenceSampleCount = 0
-            isTranscribing = false
+    /// 录音结束：等在途的转写跑完，再把缓冲里剩下的最后一句转成 final。
+    func flush() async {
+        for _ in 0..<200 {  // 最多等 10s
+            if bufferLock.withLock({ !isTranscribing }) { break }
+            try? await Task.sleep(nanoseconds: 50_000_000)
         }
-        lastPartialTime = Date()
+        let job: Job? = bufferLock.withLock {
+            guard !isTranscribing, speechSampleCount >= minSpeechSamples else {
+                audioBuffer = []; speechSampleCount = 0; silenceSampleCount = 0
+                return nil
+            }
+            return takeFinalJobLocked()
+        }
+        if let job { await runTranscription(job) }
     }
 
     func transcribeAudio(_ samples: [Float], language: String = "") async throws -> String {
@@ -121,125 +145,152 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
                           userInfo: [NSLocalizedDescriptionKey: "WhisperKit 未加载"])
         }
         let lang: String? = language.isEmpty ? nil : language
-        let options = DecodingOptions(task: .transcribe, language: lang, temperatureFallbackCount: 1)
+        let options = DecodingOptions(task: .transcribe, language: lang, temperatureFallbackCount: 1,
+                                      detectLanguage: lang == nil)
         let results = try await wk.transcribe(audioArray: samples, decodeOptions: options)
-        return results.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = results.map { $0.text }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        return Self.normalizeChinese(text, language: results.first?.language ?? language)
     }
 
     // MARK: - Audio feed
 
-    func feed(audioBuffer buf: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
-        guard isRunning, let channelData = buf.floatChannelData?[0] else { return }
-        let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(buf.frameLength)))
+    private struct Job {
+        let samples: [Float]
+        let startSample: Int
+        let endSample: Int
+        let isPartial: Bool
+        let language: String
+        let baseMs: Int64
+    }
 
-        // All buffer mutations + condition checks under lock to prevent data races
-        struct Decision { var runPartial = false; var runFinal = false }
-        let decision: Decision = bufferLock.withLock {
+    /// 持有 bufferLock 时调用：把整段缓冲取走作为 final 任务。
+    /// 取走而不是事后清空——转写要跑 1~2s，期间进来的新音频必须留在缓冲里。
+    private func takeFinalJobLocked() -> Job {
+        let job = Job(samples: audioBuffer, startSample: bufferStartSample,
+                      endSample: totalSamplesReceived, isPartial: false,
+                      language: language, baseMs: max(0, sessionBaseMs))
+        audioBuffer = []
+        bufferStartSample = totalSamplesReceived
+        speechSampleCount = 0
+        silenceSampleCount = 0
+        isTranscribing = true
+        return job
+    }
+
+    func feed(audioBuffer buf: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
+        guard isRunning, let channelData = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
+        let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(buf.frameLength)))
+        let energy = samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)
+        let threshold = silenceEnergyThreshold
+        let silenceNeeded = silenceSamplesNeeded
+
+        let job: Job? = bufferLock.withLock {
+            if sessionBaseMs < 0 { sessionBaseMs = max(0, absoluteStartMs - recordingStartMs) }
             audioBuffer.append(contentsOf: samples)
             totalSamplesReceived += samples.count
 
-            let energy = samples.map { $0 * $0 }.reduce(0, +) / Float(max(samples.count, 1))
-            if energy < silenceEnergyThreshold { silenceSampleCount += samples.count }
-            else { silenceSampleCount = 0 }
+            if energy < threshold {
+                silenceSampleCount += samples.count
+            } else {
+                silenceSampleCount = 0
+                speechSampleCount += samples.count
+            }
 
-            var d = Decision()
-            d.runFinal = (silenceSampleCount >= silenceSamplesNeeded
-                          || Double(audioBuffer.count) / sampleRate >= 25)
-                         && audioBuffer.count > Int(sampleRate * 0.3)
-            d.runPartial = !isTranscribing
-                           && Date().timeIntervalSince(lastPartialTime) >= 2.0
-                           && audioBuffer.count > Int(sampleRate * 1.0)
-                           && !d.runFinal
-            if d.runPartial || d.runFinal { isTranscribing = true }
-            return d
+            // 缓冲里没有说话：只保留 0.5s 前导，不送 Whisper
+            // 纯静音送进去会幻听（"谢谢观看 / Thank you." 等假字幕）
+            if speechSampleCount < minSpeechSamples {
+                let keep = Int(sampleRate * 0.5)
+                if silenceSampleCount >= silenceNeeded && audioBuffer.count > keep {
+                    let drop = audioBuffer.count - keep
+                    audioBuffer.removeFirst(drop)
+                    bufferStartSample += drop
+                    speechSampleCount = 0
+                }
+                return nil
+            }
+
+            guard !isTranscribing else { return nil }   // 同一时间只跑一个转写
+
+            if silenceSampleCount >= silenceNeeded || audioBuffer.count >= maxBufferSamples {
+                return takeFinalJobLocked()
+            }
+            if Date().timeIntervalSince(lastPartialTime) >= 2.0 && audioBuffer.count > Int(sampleRate) {
+                isTranscribing = true
+                return Job(samples: audioBuffer, startSample: bufferStartSample,
+                           endSample: totalSamplesReceived, isPartial: true,
+                           language: language, baseMs: max(0, sessionBaseMs))
+            }
+            return nil
         }
 
-        if decision.runFinal {
-            let flushedEnd = await runTranscription(isPartial: false)
-            bufferLock.withLock {
-                if let flushedEnd {
-                    // 只移除已转写的前缀，保留转写期间新进入的样本（防丢音）
-                    let flushedCount = flushedEnd - bufferStartSample
-                    if flushedCount >= audioBuffer.count {
-                        audioBuffer = []
-                    } else if flushedCount > 0 {
-                        audioBuffer = Array(audioBuffer.suffix(audioBuffer.count - flushedCount))
-                    }
-                    bufferStartSample = max(bufferStartSample, flushedEnd)
-                } else {
-                    audioBuffer = []
-                }
-                silenceSampleCount = 0
-                isTranscribing = false
+        if let job {
+            Task.detached(priority: .userInitiated) { [weak self] in
+                await self?.runTranscription(job)
             }
-            lastPartialTime = Date()
-        } else if decision.runPartial {
-            await runTranscription(isPartial: true)
-            bufferLock.withLock { isTranscribing = false }
-            lastPartialTime = Date()
         }
     }
 
     // MARK: - Transcription
 
-    /// 转写 buffer（final=全部，partial=最近滑动窗口）。
-    /// 返回已转写样本的终点（累计帧号），供调用方精确移除已转写前缀，防止
-    /// 转写期间新进入的音频被一并清空；snapshot 为空时返回 nil。
-    @discardableResult
-    private func runTranscription(isPartial: Bool) async -> Int? {
-        // Snapshot buffer under lock — transcription itself runs without holding lock
-        let snapshot: ([Float], Int, Int)? = bufferLock.withLock {
-            guard !audioBuffer.isEmpty else { return nil }
-            if isPartial {
-                let windowCount = min(audioBuffer.count, Int(sampleRate * partialWindowSec))
-                return (Array(audioBuffer.suffix(windowCount)),
-                        totalSamplesReceived - windowCount,
-                        totalSamplesReceived)
-            } else {
-                return (audioBuffer, bufferStartSample, totalSamplesReceived)
+    private func runTranscription(_ job: Job) async {
+        defer {
+            bufferLock.withLock {
+                isTranscribing = false
+                lastPartialTime = Date()
             }
         }
-        guard let (samples, segmentStartSample, currentTotal) = snapshot,
-              let wk = whisperKit else { return nil }
+        guard !job.samples.isEmpty, let wk = whisperKit else { return }
 
+        let lang: String? = job.language.isEmpty ? nil : job.language
         let options = DecodingOptions(
             task: .transcribe,
-            language: language.isEmpty ? nil : language,
+            language: lang,
             temperature: 0.0,
             temperatureFallbackCount: 1,
+            detectLanguage: lang == nil,  // language 为 nil 时必须显式开，否则按英文解码
             skipSpecialTokens: true,
             withoutTimestamps: false,
-            wordTimestamps: false,
-            chunkingStrategy: samples.count > Int(sampleRate * 30) ? .vad : nil
+            wordTimestamps: false
         )
 
         do {
-            let results = try await wk.transcribe(audioArray: samples, decodeOptions: options)
-            let text = results.compactMap { $0.text }.joined(separator: " ")
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            // 无文本也返回终点：这段音频已处理（多为纯静音/噪声），调用方照常移除前缀
-            guard !text.isEmpty else { return currentTotal }
-
-            // P1-1: Frame-driven timestamps
-            let startMs = Int64(segmentStartSample) * 1000 / Int64(sampleRate)
-            let endMs   = Int64(currentTotal) * 1000 / Int64(sampleRate)
+            let results = try await wk.transcribe(audioArray: job.samples, decodeOptions: options)
+            let detected = results.first?.language ?? job.language
+            let text = Self.normalizeChinese(
+                results.compactMap { $0.text }.joined(separator: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines),
+                language: detected)
+            guard !text.isEmpty, !Self.isNonSpeechTag(text) else { return }
 
             let asr = ASRResult(
                 text: text,
-                startMs: startMs,
-                endMs: endMs,
-                isPartial: isPartial,
+                startMs: job.baseMs + Int64(job.startSample) * 1000 / Int64(sampleRate),
+                endMs:   job.baseMs + Int64(job.endSample)   * 1000 / Int64(sampleRate),
+                isPartial: job.isPartial,
                 confidence: results.first?.segments.first.map { Float($0.avgLogprob) },
-                detectedLanguage: results.first?.language ?? language,
+                detectedLanguage: detected,
                 engine: engineName,
                 channel: channel
             )
             resultHandler?(asr)
-            return currentTotal
         } catch {
             onError?("WhisperKit error: \(error.localizedDescription)")
-            // 转写失败同样返回终点，避免失败段无限滞留导致 buffer 膨胀
-            return currentTotal
         }
+    }
+
+    // MARK: - Text normalization
+
+    /// Whisper 识别普通话经常吐繁体字（"我們開會"），统一转成简体。
+    static func normalizeChinese(_ text: String, language: String) -> String {
+        guard language.hasPrefix("zh") || language.isEmpty,
+              !UserDefaults.standard.bool(forKey: "keepTraditionalChinese") else { return text }
+        return text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
+    }
+
+    /// "[BLANK_AUDIO]"、"(music)"、"（音乐）" 等整段都是非语音标记——不上屏
+    static func isNonSpeechTag(_ text: String) -> Bool {
+        guard let f = text.first, let l = text.last else { return true }
+        let pairs: [Character: Character] = ["[": "]", "(": ")", "（": "）", "【": "】", "*": "*"]
+        return pairs[f] == l && text.count < 40
     }
 }

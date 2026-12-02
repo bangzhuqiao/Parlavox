@@ -29,14 +29,17 @@ actor OllamaTranslationEngine {
             system = "Translate accurately. Output only the translation."
         }
 
-        let (selectedModel, chatEndpoint, apiKey, noThink) = await MainActor.run {
+        let (selectedModel, chatEndpoint, apiKey) = await MainActor.run {
             let m = OllamaSettingsManager.shared
-            return (m.selectedModel, m.chatEndpoint, m.apiKey, m.disableThinking)
+            return (m.selectedModel, m.chatEndpoint, m.apiKey)
         }
 
         let body: [String: Any] = [
             "model": selectedModel,
             "stream": false,
+            // 实时字幕不需要思考：思考模型（qwen3 系）会把 num_predict 的额度全花在 <think> 上，
+            // 导致正文为空 → 界面上一直没有译文
+            "think": false,
             "messages": [
                 ["role": "system", "content": system],
                 ["role": "user",   "content": text]
@@ -60,16 +63,12 @@ actor OllamaTranslationEngine {
 
         var content = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 
-        if noThink {
-            // Strip <think>…</think>
-            if let s = content.range(of: "<think>"),
-               let e = content.range(of: "</think>") {
+        // 思考内容不该出现在字幕里——无条件剥离（即使服务端忽略了 "think": false）
+        for (open, close) in [("<think>", "</think>"), ("[thinking]", "[/thinking]")] {
+            if let e = content.range(of: close) {
                 content = String(content[e.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            }
-            // Strip [thinking]…[/thinking]
-            if let s = content.range(of: "[thinking]"),
-               let e = content.range(of: "[/thinking]") {
-                content = String(content[e.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if content.hasPrefix(open) {
+                content = ""   // 思考没结束就被截断，没有可用正文
             }
         }
 
