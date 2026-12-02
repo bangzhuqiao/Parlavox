@@ -11,6 +11,7 @@ final class FileTranscriptionState: ObservableObject {
     @Published var errorMessage: String?
     @Published var transcribedSegments: [TranscriptSegment] = []
     @Published var selectedLanguage: String = ""  // "" = auto
+    var transcribeTask: Task<Void, Never>?
 }
 
 // MARK: - View
@@ -50,13 +51,22 @@ struct FileTranscriptionView: View {
                 .pickerStyle(.menu)
                 .frame(width: 110)
 
-                Button(state.isTranscribing ? "转写中…" : "开始转写") {
-                    if let file = state.selectedFile {
-                        Task { await startTranscription(file: file) }
+                if state.isTranscribing {
+                    Button("取消") {
+                        state.transcribeTask?.cancel()
+                        state.transcribeTask = nil
+                        state.isTranscribing = false
                     }
+                    .buttonStyle(.bordered)
+                } else {
+                    Button("开始转写") {
+                        if let file = state.selectedFile {
+                            state.transcribeTask = Task { await startTranscription(file: file) }
+                        }
+                    }
+                    .disabled(state.selectedFile == nil || !asrManager.whisperLoaded)
+                    .buttonStyle(.borderedProminent)
                 }
-                .disabled(state.isTranscribing || state.selectedFile == nil || !asrManager.whisperLoaded)
-                .buttonStyle(.borderedProminent)
 
                 if !asrManager.whisperLoaded {
                     Label("WhisperKit 加载中…", systemImage: "arrow.down.circle")

@@ -29,10 +29,15 @@ struct AppContentView: View {
         .toolbar {
             if navState.selected == .subtitle {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    if !asrManager.segments.filter({ $0.type == .final }).isEmpty && !captureManager.isRecording {
+                    let hasFinals = !asrManager.segments.filter({ $0.type == .final }).isEmpty
+                    if hasFinals && !captureManager.isRecording {
                         ExportMenuButton(segments: asrManager.segments)
                         Button(action: saveNote) {
                             Label("保存笔记", systemImage: "note.text.badge.plus")
+                        }
+                        .disabled(floatingState.isSaving)
+                        Button(action: { asrManager.segments.removeAll() }) {
+                            Label("清空", systemImage: "trash")
                         }
                     }
                     Toggle(isOn: $floatingState.isShowing) {
@@ -49,22 +54,21 @@ struct AppContentView: View {
 
     private func saveNote() {
         let segs = asrManager.segments.filter { $0.type == .final && !$0.originalText.isEmpty }
-        guard !segs.isEmpty else { return }
+        guard !segs.isEmpty, !floatingState.isSaving else { return }
+        floatingState.isSaving = true
         NotesManager.shared.createNoteFromRecording(
             segments: segs,
             durationSeconds: Int(captureManager.recordingDuration),
             languageMode: asrManager.currentMeetingMode.displayName
         )
-    }
-
-    private func formatDuration(_ t: TimeInterval) -> String {
-        let h = Int(t) / 3600; let m = (Int(t) % 3600) / 60; let s = Int(t) % 60
-        if h > 0 { return String(format: "%d:%02d:%02d", h, m, s) }
-        return String(format: "%02d:%02d", m, s)
+        Task {
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            floatingState.isSaving = false
+        }
     }
 }
 
-// MARK: - Subtitle Content View (替代原来的 MainWindowView)
+// MARK: - Subtitle Content View
 
 struct SubtitleContentView: View {
     @EnvironmentObject var captureManager: AudioCaptureManager
@@ -72,10 +76,8 @@ struct SubtitleContentView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 录制控制区（3 模式按钮 / 录制状态栏）
             RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
 
-            // Whisper 加载横幅：只在录制中且未加载完时显示
             if captureManager.isRecording && !asrManager.whisperLoaded {
                 WhisperLoadingBanner()
             }
@@ -98,12 +100,11 @@ struct RecordingControlBar: View {
             if captureManager.isRecording {
                 // 录制中：状态栏
                 HStack(spacing: 12) {
-                    // 红色脉冲指示
                     Circle()
                         .fill(Color.red)
                         .frame(width: 8, height: 8)
 
-                    Text(formatDuration(captureManager.recordingDuration))
+                    Text(captureManager.recordingDuration.durationString)
                         .font(.system(.body, design: .monospaced))
                         .foregroundColor(.red)
 
@@ -132,6 +133,7 @@ struct RecordingControlBar: View {
                 .padding(.vertical, 8)
                 .background(Color.red.opacity(0.04))
                 .overlay(Rectangle().frame(height: 1).foregroundColor(.red.opacity(0.15)), alignment: .bottom)
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
 
             } else {
                 // 空闲：3 个模式按钮
@@ -157,8 +159,10 @@ struct RecordingControlBar: View {
                 .padding(.vertical, 10)
                 .background(Color(NSColor.windowBackgroundColor))
                 .overlay(Rectangle().frame(height: 1).foregroundColor(Color(NSColor.separatorColor)), alignment: .bottom)
+                .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
             }
         }
+        .animation(.easeInOut(duration: 0.25), value: captureManager.isRecording)
     }
 
     private func startRecording(mode: MeetingMode) {
@@ -195,11 +199,6 @@ struct RecordingControlBar: View {
         case .english:   return "英文会议：英文识别 + 中文翻译（需要 Ollama）"
         }
     }
-
-    private func formatDuration(_ t: TimeInterval) -> String {
-        let m = Int(t) / 60; let s = Int(t) % 60
-        return String(format: "%02d:%02d", m, s)
-    }
 }
 
 // MARK: - Floating Panel State
@@ -211,6 +210,7 @@ final class FloatingPanelState: ObservableObject {
             else { FloatingSubtitlePanel.shared.hide() }
         }
     }
+    @Published var isSaving = false
 }
 
 // MARK: - Export Menu

@@ -10,42 +10,66 @@ struct SubtitleScrollView: View {
     @StateObject private var scrollState = SubtitleScrollViewState()
 
     var body: some View {
-        ScrollViewReader { proxy in
-            ScrollView(.vertical, showsIndicators: true) {
-                LazyVStack(alignment: .leading, spacing: 12) {
-                    ForEach(segments) { seg in
-                        SubtitleSegmentRow(segment: seg)
-                            .id(seg.id)
-                            .transition(.asymmetric(
-                                insertion: .move(edge: .bottom).combined(with: .opacity),
-                                removal: .opacity
-                            ))
+        ZStack(alignment: .bottomTrailing) {
+            ScrollViewReader { proxy in
+                ScrollView(.vertical, showsIndicators: true) {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        ForEach(segments) { seg in
+                            SubtitleSegmentRow(segment: seg)
+                                .id(seg.id)
+                                .transition(.asymmetric(
+                                    insertion: .move(edge: .bottom).combined(with: .opacity),
+                                    removal: .opacity
+                                ))
+                        }
+                        Color.clear.frame(height: 1).id("bottom")
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
-            }
-            .onChange(of: segments.count) { _, _ in
-                if !scrollState.userScrolled {
-                    withAnimation(.easeOut(duration: 0.2)) {
-                        proxy.scrollTo("bottom", anchor: .bottom)
+                .onChange(of: segments.count) { _, _ in
+                    if !scrollState.userScrolled {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    }
+                    if let last = segments.last(where: { $0.type == .final }),
+                       last.id != scrollState.lastFinalId {
+                        scrollState.lastFinalId = last.id
+                        scrollState.userScrolled = false
                     }
                 }
-                if let last = segments.last(where: { $0.type == .final }),
-                   last.id != scrollState.lastFinalId {
-                    scrollState.lastFinalId = last.id
-                    scrollState.userScrolled = false
+                .onChange(of: (segments.last?.originalText.count ?? 0) + (segments.last?.translatedText?.count ?? 0)) { _, _ in
+                    if !scrollState.userScrolled { proxy.scrollTo("bottom", anchor: .bottom) }
+                }
+                .simultaneousGesture(
+                    DragGesture().onChanged { _ in scrollState.userScrolled = true }
+                )
+                // "回到底部"按钮点击时滚回底部
+                .onChange(of: scrollState.userScrolled) { _, scrolled in
+                    if !scrolled {
+                        withAnimation(.easeOut(duration: 0.2)) {
+                            proxy.scrollTo("bottom", anchor: .bottom)
+                        }
+                    }
                 }
             }
-            // partial 文本变长（实时识别更新）或译文回填时，也跟着滚到底
-            .onChange(of: (segments.last?.originalText.count ?? 0) + (segments.last?.translatedText?.count ?? 0)) { _, _ in
-                if !scrollState.userScrolled { proxy.scrollTo("bottom", anchor: .bottom) }
+
+            // "回到底部"浮动按钮（用户向上滚动后出现）
+            if scrollState.userScrolled {
+                Button(action: { scrollState.userScrolled = false }) {
+                    Image(systemName: "arrow.down")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(.primary)
+                        .frame(width: 32, height: 32)
+                        .background(.regularMaterial, in: Circle())
+                        .shadow(radius: 2)
+                }
+                .buttonStyle(.plain)
+                .padding(12)
+                .transition(.opacity.combined(with: .scale(scale: 0.8)))
+                .animation(.easeInOut(duration: 0.2), value: scrollState.userScrolled)
             }
-            .simultaneousGesture(
-                DragGesture().onChanged { _ in scrollState.userScrolled = true }
-            )
-            .onTapGesture { scrollState.userScrolled = false }
         }
     }
 }

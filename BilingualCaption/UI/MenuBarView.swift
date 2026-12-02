@@ -15,7 +15,7 @@ struct MenuBarView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Parlavox").fontWeight(.semibold)
                     if captureManager.isRecording {
-                        Text(formatDur(captureManager.recordingDuration))
+                        Text(captureManager.recordingDuration.durationString)
                             .font(.caption2).foregroundColor(.red)
                     }
                 }
@@ -23,6 +23,17 @@ struct MenuBarView: View {
             }
 
             Divider()
+
+            // 会议模式选择（非录制中可选）
+            if !captureManager.isRecording {
+                Picker("", selection: $asrManager.currentMeetingMode) {
+                    ForEach(MeetingMode.allCases) { mode in
+                        Label(mode.displayName, systemImage: mode.icon).tag(mode)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+            }
 
             // 录制按钮
             Button(action: {
@@ -82,10 +93,5 @@ struct MenuBarView: View {
         }
         .padding(14)
         .frame(width: 260)
-    }
-
-    private func formatDur(_ t: TimeInterval) -> String {
-        let m = Int(t) / 60; let s = Int(t) % 60
-        return String(format: "%02d:%02d", m, s)
     }
 }

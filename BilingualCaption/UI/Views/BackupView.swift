@@ -10,7 +10,7 @@ struct BackupView: View {
     private var sessions: [URL] {
         (try? FileManager.default.contentsOfDirectory(
             at: sessionsDir,
-            includingPropertiesForKeys: [.creationDateKey],
+            includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey],
             options: .skipsHiddenFiles
         ).sorted { a, b in
             let da = (try? a.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date.distantPast
@@ -40,9 +40,9 @@ struct BackupView: View {
                         Image(systemName: "waveform")
                             .foregroundColor(.accentColor)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(url.lastPathComponent)
+                            Text(sessionTitle(for: url))
                                 .font(.headline)
-                            if let date = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate {
+                            if let date = (try? url.resourceValues(forKeys: [.creationDateKey]).creationDate) {
                                 Text(date.formatted(date: .abbreviated, time: .shortened))
                                     .font(.caption)
                                     .foregroundColor(.secondary)
@@ -58,5 +58,27 @@ struct BackupView: View {
             }
         }
         .navigationTitle("备份")
+    }
+
+    private func sessionTitle(for url: URL) -> String {
+        let name = url.lastPathComponent
+        // 尝试解析 "yyyy-MM-dd_HHmmss" 或 ISO 格式目录名
+        let fmts = ["yyyy-MM-dd_HHmmss", "yyyy-MM-dd HH:mm:ss", "yyyyMMdd_HHmmss"]
+        for fmt in fmts {
+            let df = DateFormatter()
+            df.dateFormat = fmt
+            if let d = df.date(from: name) {
+                let out = DateFormatter()
+                out.dateFormat = "yyyy-MM-dd HH:mm"
+                return "会议 " + out.string(from: d)
+            }
+        }
+        // 回退：用创建日期
+        if let date = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate {
+            let out = DateFormatter()
+            out.dateFormat = "yyyy-MM-dd HH:mm"
+            return "会议 " + out.string(from: date)
+        }
+        return name
     }
 }
