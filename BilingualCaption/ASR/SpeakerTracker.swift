@@ -42,6 +42,12 @@ final class SpeakerTracker {
         currentSpeakerIndex += 1
     }
 
+    /// SF 开始新一句但旧句没等到 final 时，管理器将旧句转正后通知 tracker 更新 lastFinalEndMs
+    func commitAbandonedPartial(endMs: Int64) {
+        lastFinalEndMs = endMs
+        currentPartialId = nil
+    }
+
     // MARK: - Segment Handling
 
     /// 处理 partial 结果：更新已有 partial 段文本，或新建 partial 段。

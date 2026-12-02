@@ -16,9 +16,9 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
     private(set) var isRunning = false
     private var taskStartDate = Date()
 
-    // VAD params — read from UserDefaults so Settings sliders take effect immediately
     private var maxSpeechSec: Double { let v = UserDefaults.standard.double(forKey: "maxSpeechSec"); return v > 0 ? v : 30 }
     private var restartWorkItem: DispatchWorkItem?
+    private var finalDeliveredAfterStop = false
 
     init(locale: Locale = Locale(identifier: "zh-CN"),
          channel: ChannelType = .local,
@@ -58,16 +58,57 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
                 }
                 self.recognizer = rec
                 self.isRunning = true
+                self.finalDeliveredAfterStop = false
                 self.startNewTask(with: rec)
+                self.scheduleReset()
                 cont.resume()
             }
         }
-
-        scheduleReset()
     }
 
-    // 必须在主线程调用
+    // MARK: - Task 管理（以下都必须在主线程调用）
+
+    /// 每开一个新 task 就 +1。旧 task 的回调（尤其是 cancel 触发的 error 301）一律丢弃。
+    /// 原来没有这层保护：定时重启 cancel 旧 task → 旧 task 报错 → 错误处理又重启 →
+    /// 新 task 又被 cancel…… 每 0.1s 循环一次，识别器在录音约 20s 后完全停止出字。
+    private var generation = 0
+    private var lastPartialText = ""
+    private var utteranceStartMs: Int64 = -1
+    private var idleFinalizeItem: DispatchWorkItem?
+
+    /// true = 由本引擎自己切句（停顿 1.5s 或到达 maxSpeechSec 时把 partial 作为 final 发出）。
+    /// WhisperKit 接管 final 后由管理器设为 false，改由 Whisper 的 final 来触发 resetUtterance()。
+    var selfSegmentation = true
+
+    private func nowRelMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs }
+
+    private func emit(text: String, isPartial: Bool) {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty else { return }
+        let now = nowRelMs()
+        if utteranceStartMs < 0 { utteranceStartMs = now }
+        resultHandler?(ASRResult(
+            text: t, startMs: utteranceStartMs, endMs: now, isPartial: isPartial,
+            confidence: nil, detectedLanguage: locale.identifier,
+            engine: engineName, channel: channel))
+    }
+
+    /// 结束当前这句话并开一个新 task。
+    /// emitFinal=true 时把已识别的 partial 作为 final 发出；
+    /// emitFinal=false 时直接丢弃（Whisper 已经给出了这句的 final）。
+    func resetUtterance(emitFinal: Bool = false) {
+        guard isRunning, let rec = recognizer, rec.isAvailable else { return }
+        if emitFinal { emit(text: lastPartialText, isPartial: false) }
+        startNewTask(with: rec)
+    }
+
     private func startNewTask(with rec: SFSpeechRecognizer) {
+        generation += 1
+        let gen = generation
+        idleFinalizeItem?.cancel()
+        lastPartialText = ""
+        utteranceStartMs = -1
+
         recognitionRequest?.endAudio()
         recognitionTask?.cancel()
 
@@ -75,81 +116,94 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
         request.shouldReportPartialResults = true
         request.taskHint = .dictation
         if #available(macOS 11.0, *) { request.addsPunctuation = true }
+        if rec.supportsOnDeviceRecognition { request.requiresOnDeviceRecognition = true }
         request.contextualStrings = DictionaryManager.shared.allWords
         recognitionRequest = request
         taskStartDate = Date()
 
-        let handler = resultHandler
-        let ch = channel
-        let startMs = recordingStartMs
-        let locale = self.locale
-        weak var weakSelf = self
-
-        // P1-1: Track utterance start for monotonic timestamps
-        var utteranceStartMs: Int64 = -1
-
-        recognitionTask = rec.recognitionTask(with: request) { result, error in
-            if let result {
-                let nowRelMs = Int64(Date().timeIntervalSince1970 * 1000) - startMs
-                // First text in this utterance — pin the start time
-                if utteranceStartMs < 0 { utteranceStartMs = nowRelMs }
-                let asr = ASRResult(
-                    text: result.bestTranscription.formattedString,
-                    startMs: utteranceStartMs,
-                    endMs: nowRelMs,
-                    isPartial: !result.isFinal,
-                    confidence: nil,
-                    detectedLanguage: locale.identifier,
-                    engine: "SFSpeechRecognizer[\(locale.identifier)]",
-                    channel: ch
-                )
-                handler?(asr)
-
-                if result.isFinal {
-                    utteranceStartMs = -1  // reset for next utterance
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        guard let self = weakSelf, self.isRunning,
-                              let rec = self.recognizer, rec.isAvailable else { return }
+        recognitionTask = rec.recognitionTask(with: request) { [weak self] result, error in
+            let text = result?.bestTranscription.formattedString
+            let isFinal = result?.isFinal ?? false
+            let errCode = (error as NSError?)?.code
+            let errDesc = error?.localizedDescription
+            DispatchQueue.main.async {
+                guard let self, gen == self.generation else { return }   // 丢弃旧 task 的回调
+                if let text {
+                    if isFinal {
+                        self.idleFinalizeItem?.cancel()
+                        self.emit(text: text.isEmpty ? self.lastPartialText : text, isPartial: false)
+                        self.lastPartialText = ""
+                        if !self.isRunning { self.finalDeliveredAfterStop = true }
+                        if self.isRunning, let rec = self.recognizer, rec.isAvailable {
+                            self.startNewTask(with: rec)
+                        }
+                    } else if !text.isEmpty {
+                        self.lastPartialText = text
+                        self.emit(text: text, isPartial: true)
+                        self.scheduleIdleFinalize()
+                    }
+                } else if let errCode {
+                    // 1110 = 没检测到语音，203 = Retry：都是静音时的正常情况，不报错
+                    if errCode != 1110 && errCode != 203 {
+                        self.onError?("SFSpeech error \(errCode): \(errDesc ?? "")")
+                    }
+                    guard self.isRunning, let rec = self.recognizer, rec.isAvailable else { return }
+                    if self.selfSegmentation { self.emit(text: self.lastPartialText, isPartial: false) }
+                    self.lastPartialText = ""
+                    self.utteranceStartMs = -1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        guard gen == self.generation, self.isRunning else { return }
                         self.startNewTask(with: rec)
                     }
-                }
-            } else if let error {
-                let code = (error as NSError).code
-                weakSelf?.onError?("SFSpeech error \(code): \(error.localizedDescription)")
-                guard code != 203 else { return }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-                    guard let self = weakSelf, self.isRunning,
-                          let rec = self.recognizer, rec.isAvailable else { return }
-                    self.startNewTask(with: rec)
                 }
             }
         }
     }
 
+    /// 自己切句模式：partial 连续 1.5s 没变化，认为这句说完了
+    private func scheduleIdleFinalize() {
+        idleFinalizeItem?.cancel()
+        guard selfSegmentation else { return }
+        let item = DispatchWorkItem { [weak self] in
+            guard let self, self.isRunning, self.selfSegmentation, !self.lastPartialText.isEmpty else { return }
+            self.resetUtterance(emitFinal: true)
+        }
+        idleFinalizeItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: item)
+    }
+
+    /// 自己切句模式下的兜底：一句话说太久强制切一次（每 5s 检查一次）
     private func scheduleReset() {
         restartWorkItem?.cancel()
         let item = DispatchWorkItem { [weak self] in
-            guard let self, self.isRunning,
-                  let rec = self.recognizer, rec.isAvailable else { return }
-            self.startNewTask(with: rec)
+            guard let self, self.isRunning else { return }
+            if self.selfSegmentation, Date().timeIntervalSince(self.taskStartDate) >= self.maxSpeechSec - 0.5 {
+                self.resetUtterance(emitFinal: true)
+            }
             self.scheduleReset()
         }
         restartWorkItem = item
-        let resetInterval = max(10, maxSpeechSec - 10)
-        DispatchQueue.main.asyncAfter(deadline: .now() + resetInterval, execute: item)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5, execute: item)
     }
 
     func stop() async {
-        isRunning = false
-        restartWorkItem?.cancel()
-        // P1-8: Wait 600ms after endAudio before cancelling — allows final result to arrive
         await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
             DispatchQueue.main.async { [weak self] in
-                self?.recognitionRequest?.endAudio()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                    self?.recognitionTask?.cancel()
-                    self?.recognitionTask = nil
-                    self?.recognitionRequest = nil
+                guard let self, self.isRunning else { cont.resume(); return }
+                self.isRunning = false
+                self.restartWorkItem?.cancel()
+                self.idleFinalizeItem?.cancel()
+                self.recognitionRequest?.endAudio()
+                let gen = self.generation
+                // 等 endAudio 之后的 final（最多 0.8s），等不到就用最后 partial 收尾
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    if gen == self.generation {
+                        if !self.finalDeliveredAfterStop { self.emit(text: self.lastPartialText, isPartial: false) }
+                        self.generation += 1
+                    }
+                    self.recognitionTask?.cancel()
+                    self.recognitionTask = nil
+                    self.recognitionRequest = nil
                     cont.resume()
                 }
             }
@@ -158,20 +212,6 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
 
     func feed(audioBuffer: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
         guard isRunning else { return }
-
-        if Date().timeIntervalSince(taskStartDate) > maxSpeechSec,
-           let rec = recognizer, rec.isAvailable {
-            taskStartDate = Date()
-            DispatchQueue.main.async { [weak self] in
-                guard let self, self.isRunning else { return }
-                // 先取消定时 reset，防止 feed 触发的 startNewTask 与定时器竞争产生重叠任务
-                self.restartWorkItem?.cancel()
-                self.startNewTask(with: rec)
-                self.scheduleReset()
-            }
-            return
-        }
-
         recognitionRequest?.append(audioBuffer)
     }
 }
