@@ -76,7 +76,7 @@ struct SubtitleContentView: View {
             RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
 
             // Whisper 加载横幅：只在录制中且未加载完时显示
-            if asrManager.isRecording && !asrManager.whisperLoaded {
+            if captureManager.isRecording && !asrManager.whisperLoaded {
                 WhisperLoadingBanner()
             }
 

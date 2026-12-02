@@ -18,9 +18,12 @@ final class AudioCaptureManager: ObservableObject {
         interleaved: false
     )!
 
-    // Injected by AppDelegate / scene
-    var asrManager: ASREngineManager?
+    let asrManager: ASREngineManager
     private let tapBufferSize: AVAudioFrameCount = 4096
+
+    init(asrManager: ASREngineManager) {
+        self.asrManager = asrManager
+    }
 
     // Audio recorder for session files
     let recorder = AudioFileRecorder()
@@ -66,8 +69,8 @@ final class AudioCaptureManager: ObservableObject {
         recordingStartDate = Date()
         let startMs = recordingStartMs
 
-        let meetingMode = asrManager?.currentMeetingMode ?? .english
-        try await asrManager?.start(recordingStartMs: startMs, meetingMode: meetingMode)
+        let meetingMode = asrManager.currentMeetingMode
+        try await asrManager.start(recordingStartMs: startMs, meetingMode: meetingMode)
 
         inputNode.installTap(onBus: 0, bufferSize: tapBufferSize, format: inputFormat) { [weak self] buffer, time in
             guard let self else { return }
@@ -90,7 +93,7 @@ final class AudioCaptureManager: ObservableObject {
 
                 // Feed to ASR
                 Task { @MainActor in
-                    await self.asrManager?.feedAudio(buffer: converted, absoluteStartMs: absoluteStartMs)
+                    await self.asrManager.feedAudio(buffer: converted, absoluteStartMs: absoluteStartMs)
                 }
 
                 // Record denoised audio
@@ -115,7 +118,7 @@ final class AudioCaptureManager: ObservableObject {
         guard isRecording else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
-        await asrManager?.stop()
+        await asrManager.stop()
         durationTimer?.invalidate()
         durationTimer = nil
         isRecording = false
@@ -129,7 +132,7 @@ final class AudioCaptureManager: ObservableObject {
            let audioPath = recorder.sessionAudioURL()?.path {
             // 先注册期望路径（防旧会话结果写入新会话），再触发 diarize
             // numSpeakers: nil = 由 pyannote 自动检测人数，不再硬编码 3 人
-            asrManager?.expectDiarization(for: audioPath)
+            asrManager.expectDiarization(for: audioPath)
             PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: nil)
         }
     }

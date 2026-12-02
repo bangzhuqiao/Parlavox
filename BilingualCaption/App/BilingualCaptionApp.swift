@@ -9,17 +9,16 @@ final class AppState: ObservableObject {
 struct BilingualCaptionApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 
-    @StateObject private var captureManager = AudioCaptureManager()
-    @StateObject private var asrManager = ASREngineManager()
+    @StateObject private var asrManager: ASREngineManager
+    @StateObject private var captureManager: AudioCaptureManager
     @StateObject private var sessionStore = SessionStore.shared
     @StateObject private var appState = AppState()
 
-    // Bug #5 修复：在 body 求值时就建立连接，不等 onAppear
-    // init() 中 @StateObject 还未创建，但 body 首次求值时就赋值
-    private func wireManagers() {
-        if captureManager.asrManager == nil {
-            captureManager.asrManager = asrManager
-        }
+    init() {
+        // 在初始化阶段一次性建立强类型注入，消除 asrManager 可选链
+        let asr = ASREngineManager()
+        _asrManager = StateObject(wrappedValue: asr)
+        _captureManager = StateObject(wrappedValue: AudioCaptureManager(asrManager: asr))
     }
 
     var body: some Scene {
@@ -31,7 +30,6 @@ struct BilingualCaptionApp: App {
                         .environmentObject(asrManager)
                         .environmentObject(sessionStore)
                         .onAppear {
-                            wireManagers()  // 确保连接（onAppear 是第二道保险）
                             FloatingSubtitlePanel.shared.configure(asrManager: asrManager)
                             DictationController.shared.setup()
                             let opts = [kAXTrustedCheckOptionPrompt.takeRetainedValue() as String: true] as CFDictionary
@@ -39,14 +37,11 @@ struct BilingualCaptionApp: App {
                             MeetingDetector.shared.captureManager = captureManager
                             MeetingDetector.shared.startMonitoring()
                             Task { await StartupDiagnostics.shared.runAll() }
-                            // 预热 WhisperKit（通过 ASREngineManager，避免孤儿实例）
                             Task { await asrManager.preloadWhisper() }
                         }
                 } else {
                     OnboardingView {
                         appState.onboardingComplete = true
-                        // Wire up after onboarding
-                        captureManager.asrManager = asrManager
                         FloatingSubtitlePanel.shared.configure(asrManager: asrManager)
                         DictationController.shared.setup()
                         MeetingDetector.shared.captureManager = captureManager

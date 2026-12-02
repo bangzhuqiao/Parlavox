@@ -91,7 +91,8 @@ final class ASREngineManager: ObservableObject {
 
     private var partialEngine: (any ASREngine)?
     private var recordingStartMs: Int64 = 0
-    @Published private(set) var isRecording = false
+    // isRecording: AudioCaptureManager 是唯一数据源，ASR 侧仅做内部状态追踪
+    private var isRecording = false
 
     // Ollama translation
     private let translator = OllamaTranslationEngine()

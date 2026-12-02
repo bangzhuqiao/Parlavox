@@ -163,13 +163,45 @@ final class NotesManager: ObservableObject {
 
     // MARK: - Export
 
-    func exportNote(_ note: AppNote) {
+    enum ExportFormat: String, CaseIterable, Identifiable {
+        case markdown = "md"
+        case srt = "srt"
+        case csv = "csv"
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .markdown: return "Markdown (.md)"
+            case .srt:      return "字幕 (.srt)"
+            case .csv:      return "表格 (.csv)"
+            }
+        }
+    }
+
+    func exportNote(_ note: AppNote, format: ExportFormat = .markdown) {
+        let segs = note.segments.map { seg -> TranscriptSegment in
+            var t = TranscriptSegment(
+                channel: .local, type: .final,
+                absoluteStartMs: seg.timestampMs,
+                absoluteEndMs: seg.timestampMs,
+                originalText: seg.originalText,
+                translatedText: seg.translatedText,
+                speakerLabel: seg.speaker,
+                asrEngine: "note"
+            )
+            return t
+        }
+        let content: String
+        switch format {
+        case .markdown: content = note.toMarkdown()
+        case .srt:      content = ExportManager.exportSRT(segments: segs)
+        case .csv:      content = ExportManager.exportCSV(segments: segs)
+        }
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "\(note.title).md"
-        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        panel.nameFieldStringValue = "\(note.title).\(format.rawValue)"
+        panel.allowedContentTypes = [.init(filenameExtension: format.rawValue) ?? .plainText]
         panel.begin { result in
             guard result == .OK, let url = panel.url else { return }
-            try? note.toMarkdown().write(to: url, atomically: true, encoding: .utf8)
+            try? content.write(to: url, atomically: true, encoding: .utf8)
             NSWorkspace.shared.open(url)
         }
     }
