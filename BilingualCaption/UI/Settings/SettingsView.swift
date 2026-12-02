@@ -80,6 +80,8 @@ final class RecognitionSettingsState: ObservableObject {
 
 struct RecognitionSettingsView: View {
     @StateObject private var state = RecognitionSettingsState()
+    // @AppStorage 监听 UserDefaults 变化，点击"设为默认"后视图立即更新
+    @AppStorage("whisperModelId") private var selectedModelId: String = "openai_whisper-large-v3_turbo"
 
     // 真实 WhisperKit 模型 ID → 显示信息
     struct WhisperModel: Identifiable {
@@ -141,7 +143,7 @@ struct RecognitionSettingsView: View {
                     ForEach(Array(availableModels.enumerated()), id: \.element.id) { index, model in
                         WhisperModelRow(model: model,
                                         isCached: isCached(model.id),
-                                        isActive: ASREngineManager.isWhisperActive && UserDefaults.standard.string(forKey: "whisperModelId") == model.id)
+                                        isActive: selectedModelId == model.id)
                         if index < availableModels.count - 1 { Divider() }
                     }
                 }
