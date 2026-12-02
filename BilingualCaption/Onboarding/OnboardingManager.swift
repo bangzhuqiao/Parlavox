@@ -119,7 +119,7 @@ final class OnboardingManager: ObservableObject {
     private func downloadWhisperModel() async {
         let engine = WhisperKitEngine(
             modelName: "openai_whisper-large-v3_turbo",
-            language: "auto", channel: .local, recordingStartMs: 0
+            language: "auto", channel: .local
         )
 
         let estimatedSeconds = 300.0

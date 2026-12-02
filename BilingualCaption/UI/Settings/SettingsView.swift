@@ -853,7 +853,7 @@ struct WhisperModelRow: View {
             // 实际下载：用 WhisperKitEngine 触发下载
             let engine = WhisperKitEngine(
                 modelName: model.id,
-                language: "auto", channel: .local, recordingStartMs: 0
+                language: "auto", channel: .local
             )
             do {
                 try await engine.start()

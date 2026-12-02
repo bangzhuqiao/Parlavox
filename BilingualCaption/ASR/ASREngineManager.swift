@@ -55,6 +55,7 @@ final class ASREngineManager: ObservableObject {
         let locale: Locale
         switch mode {
         case .chinesePrimary, .bilingual: locale = Locale(identifier: "zh-CN")
+        case .auto: locale = Locale(identifier: "zh-CN")  // P1-3: auto 默认 zh-CN，避免中文场景永久卡英文
         default: locale = Locale(identifier: "en-US")
         }
         log("创建 partial 引擎: SFSpeechRecognizer[\(locale.identifier)]")
@@ -88,12 +89,14 @@ final class ASREngineManager: ObservableObject {
         case .englishPrimary: lang = "en"
         default: lang = ""  // 空 = 自动检测
         }
-        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)]")
+        // P1-4: 读取用户在设置页选择的模型，不再硬编码
+        let modelId = UserDefaults.standard.string(forKey: "whisperModelId")
+            ?? "openai_whisper-large-v3_turbo"
+        log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(modelId)")
         let engine = WhisperKitEngine(
-            modelName: "openai_whisper-large-v3_turbo",
+            modelName: modelId,
             language: lang,
-            channel: .local,
-            recordingStartMs: recordingStartMs
+            channel: .local
         )
         engine.setResultHandler { [weak self] result in
             Task { @MainActor in
@@ -165,9 +168,9 @@ final class ASREngineManager: ObservableObject {
 
         // WhisperKit：复用已加载的实例，只在未加载时才启动新实例
         if whisperLoaded, let existingWk = whisperEngine {
-            // 已预热：直接重用，只更新 recordingStartMs 相关状态
             log("WhisperKit 已预热，直接使用 ✅（无需重新加载 CoreML）")
-            // 重置结果处理器以绑定新录音会话
+            // P1 fix: 清除上次录音残留音频，重置帧计数器，否则时间戳会继续从上次录音累积
+            existingWk.beginSession()
             existingWk.setResultHandler { [weak self] result in
                 Task { @MainActor in
                     self?.log("WK[\(result.isPartial ? "P" : "F")]: '\(result.text.prefix(20))'")
@@ -282,9 +285,13 @@ final class ASREngineManager: ObservableObject {
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
 
-        if isDetectingLanguage && !isPartial {
+        // P1-3: 收 partial + final 均计入语言探测（原来只收 final，连续讲话 20s 内永不触发）
+        if isDetectingLanguage {
             languageDetectionBuffer.append(result)
-            if result.endMs >= 20_000 { await finalizeLanguageDetection() }
+            let totalText = languageDetectionBuffer.map(\.text).joined()
+            if totalText.count > 80 || result.endMs >= 10_000 {
+                await finalizeLanguageDetection()
+            }
         }
 
         if isPartial {
@@ -293,7 +300,10 @@ final class ASREngineManager: ObservableObject {
                 segments[idx].absoluteEndMs = result.endMs
             } else {
                 let gap = result.startMs - lastFinalEndMs
-                if lastFinalEndMs > 0 && gap > speakerPauseThresholdMs { currentSpeakerIndex += 1 }
+                // P1-8: partial 路径与 final 路径统一检查说话人识别开关
+                if speakerIdentificationEnabled && lastFinalEndMs > 0 && gap > speakerPauseThresholdMs {
+                    currentSpeakerIndex += 1
+                }
                 var seg = TranscriptSegment(channel: result.channel, type: .partial,
                     absoluteStartMs: result.startMs, absoluteEndMs: result.endMs,
                     originalText: text, asrEngine: result.engine)
@@ -323,25 +333,37 @@ final class ASREngineManager: ObservableObject {
             currentPartialId = nil
 
             // 异步翻译，不阻塞字幕显示
-            if translationEnabled {
+            if translationEnabled || UserDefaults.standard.bool(forKey: "textCleanup") {
                 let segId = finalSegId
                 let textToTranslate = text
-                let direction = currentLanguageMode == .chinesePrimary ? "zh→en" : "en→zh"
+                // P1-5: 翻译方向按段级实际语言，不再强依赖全局 languageMode
+                let detectedLang = result.detectedLanguage ?? ""
+                let direction: String = (detectedLang.hasPrefix("zh") || detectedLang.hasPrefix("cmn"))
+                    ? "zh→en" : "en→zh"
                 let doCleanup = UserDefaults.standard.bool(forKey: "textCleanup")
                 Task {
-                    // Fix 4: Optional text cleanup (strips filler words) before translation
-                    var finalText = textToTranslate
-                    if doCleanup, let cleaned = await self.cleanupText(textToTranslate) {
-                        finalText = cleaned
+                    // P1-6: cleanup 与翻译并发执行，不再串行两次 LLM 调用
+                    if doCleanup && translationEnabled {
+                        async let cleanTask = self.cleanupText(textToTranslate)
+                        async let transTask = self.translator.translate(textToTranslate, direction: direction)
+                        let (cleaned, translated) = await (cleanTask, transTask)
                         await MainActor.run {
                             if let idx = self.segments.firstIndex(where: { $0.id == segId }) {
-                                self.segments[idx].originalText = cleaned
+                                if let cleaned { self.segments[idx].originalText = cleaned }
+                                if let translated { self.segments[idx].translatedText = translated }
                             }
                         }
-                    }
-                    if let translated = await translator.translate(finalText, direction: direction) {
-                        await MainActor.run {
-                            self.updateTranslation(segmentId: segId, text: translated)
+                    } else if doCleanup {
+                        if let cleaned = await self.cleanupText(textToTranslate) {
+                            await MainActor.run {
+                                if let idx = self.segments.firstIndex(where: { $0.id == segId }) {
+                                    self.segments[idx].originalText = cleaned
+                                }
+                            }
+                        }
+                    } else {
+                        if let translated = await self.translator.translate(textToTranslate, direction: direction) {
+                            await MainActor.run { self.updateTranslation(segmentId: segId, text: translated) }
                         }
                     }
                 }

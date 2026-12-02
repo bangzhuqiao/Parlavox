@@ -13,8 +13,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     // MARK: - Config
     private let modelName: String
-    private let language: String          // "en", "zh", etc.  nil = auto-detect
-    private let recordingStartMs: Int64
+    private let language: String
 
     // MARK: - State
     private var whisperKit: WhisperKit?
@@ -23,24 +22,35 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     // MARK: - Audio buffer (Float32, 16 kHz mono)
     private var audioBuffer: [Float] = []
     private let sampleRate: Double = 16_000
-    // VAD: silence detection
-    private var silenceFrameCount = 0
-    private let silenceEnergyThreshold: Float = 0.0005
-    // ~800 ms of 100-frame chunks (each chunk ≈ 32 ms at 16 kHz / 512 frames)
-    private let silenceChunksNeeded = 25
-    // Partial preview: run Whisper on the accumulated buffer every 2 s
+
+    // P1-1: Frame-driven timestamps — cumulative sample counts since beginSession()
+    private var totalSamplesReceived: Int = 0
+    private var bufferStartSample: Int = 0
+
+    // P1-7: VAD reads from UserDefaults so Settings sliders take real effect
+    private var silenceSampleCount = 0
+    private var silenceEnergyThreshold: Float {
+        let v = UserDefaults.standard.float(forKey: "vadThreshold")
+        return v > 0 ? v : 0.0005
+    }
+    private var silenceSamplesNeeded: Int {
+        let ms = UserDefaults.standard.double(forKey: "silenceMs")
+        return Int(max(300, ms > 0 ? ms : 800) / 1000.0 * sampleRate)
+    }
+
+    // P1-2: Partial — sliding window (last 8 s), skip if previous transcription still running
     private var lastPartialTime: Date = Date()
+    private var isTranscribing = false
+    private let partialWindowSec: Double = 8.0
 
     init(
         modelName: String = "openai_whisper-large-v3_turbo",
         language: String = "en",
-        channel: ChannelType = .local,
-        recordingStartMs: Int64 = 0
+        channel: ChannelType = .local
     ) {
         self.modelName = modelName
         self.language = language
         self.channel = channel
-        self.recordingStartMs = recordingStartMs
         self.engineName = "WhisperKit[\(modelName)]"
     }
 
@@ -55,25 +65,32 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             model: modelName,
             verbose: false,
             logLevel: .error,
-            download: true          // download model if not cached
+            download: true
         )
         whisperKit = try await WhisperKit(config)
         isRunning = true
+        beginSession()
+    }
+
+    /// Reset session state when reusing a prewarmed instance.
+    /// Must call before each new recording to clear residual audio and reset timestamps.
+    func beginSession() {
         audioBuffer = []
-        silenceFrameCount = 0
+        totalSamplesReceived = 0
+        bufferStartSample = 0
+        silenceSampleCount = 0
         lastPartialTime = Date()
+        isTranscribing = false
     }
 
     func stop() async {
         isRunning = false
-        // Flush remaining buffer as final
         if audioBuffer.count > Int(sampleRate * 0.3) {
             await runTranscription(isPartial: false)
         }
         audioBuffer = []
     }
 
-    /// Transcribe a raw Float32 16kHz mono audio array directly (for file transcription).
     func transcribeAudio(_ samples: [Float], language: String = "") async throws -> String {
         guard let wk = whisperKit else {
             throw NSError(domain: "WhisperKit", code: 1,
@@ -91,31 +108,35 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         guard isRunning, let channelData = buf.floatChannelData?[0] else { return }
         let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(buf.frameLength)))
         audioBuffer.append(contentsOf: samples)
+        totalSamplesReceived += samples.count
 
-        // Energy-based silence detection (per incoming chunk)
+        // Energy-based silence detection (sample-accurate, not chunk-count)
         let energy = samples.map { $0 * $0 }.reduce(0, +) / Float(max(samples.count, 1))
         if energy < silenceEnergyThreshold {
-            silenceFrameCount += 1
+            silenceSampleCount += samples.count
         } else {
-            silenceFrameCount = 0
+            silenceSampleCount = 0
         }
 
-        let bufferDurationSec = Double(audioBuffer.count) / sampleRate
-        let isSilent = silenceFrameCount >= silenceChunksNeeded
-        let isBufferFull = bufferDurationSec >= 25
+        let isSilent = silenceSampleCount >= silenceSamplesNeeded
+        let isBufferFull = Double(audioBuffer.count) / sampleRate >= 25
 
-        // Partial preview every 2 s
-        if Date().timeIntervalSince(lastPartialTime) >= 2.0,
+        // Partial preview: sliding window, skip if previous transcription not finished (P1-2)
+        if !isTranscribing,
+           Date().timeIntervalSince(lastPartialTime) >= 2.0,
            audioBuffer.count > Int(sampleRate * 1.0) {
+            isTranscribing = true
             await runTranscription(isPartial: true)
+            isTranscribing = false
             lastPartialTime = Date()
         }
 
         // Final: flush on silence or buffer overflow
         if (isSilent || isBufferFull), audioBuffer.count > Int(sampleRate * 0.3) {
             await runTranscription(isPartial: false)
+            bufferStartSample = totalSamplesReceived
             audioBuffer = []
-            silenceFrameCount = 0
+            silenceSampleCount = 0
             lastPartialTime = Date()
         }
     }
@@ -124,7 +145,18 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     private func runTranscription(isPartial: Bool) async {
         guard let wk = whisperKit, !audioBuffer.isEmpty else { return }
-        let samples = audioBuffer   // snapshot; partial keeps the buffer alive
+
+        // P1-2: Sliding window for partial — only last 8 seconds (O(1) cost, not O(n²))
+        let samples: [Float]
+        let segmentStartSample: Int
+        if isPartial {
+            let windowCount = min(audioBuffer.count, Int(sampleRate * partialWindowSec))
+            samples = Array(audioBuffer.suffix(windowCount))
+            segmentStartSample = totalSamplesReceived - windowCount
+        } else {
+            samples = audioBuffer
+            segmentStartSample = bufferStartSample
+        }
 
         let options = DecodingOptions(
             task: .transcribe,
@@ -145,12 +177,14 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
                 .trimmingCharacters(in: .whitespacesAndNewlines)
             guard !text.isEmpty else { return }
 
-            let nowRelMs = Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs
-            let durationMs = Int64(Double(samples.count) / sampleRate * 1000)
+            // P1-1: Frame-driven timestamps — no wall-clock guessing
+            let startMs = Int64(segmentStartSample) * 1000 / Int64(sampleRate)
+            let endMs   = Int64(totalSamplesReceived) * 1000 / Int64(sampleRate)
+
             let asr = ASRResult(
                 text: text,
-                startMs: max(0, nowRelMs - durationMs),
-                endMs: max(0, nowRelMs),
+                startMs: startMs,
+                endMs: endMs,
                 isPartial: isPartial,
                 confidence: results.first?.segments.first.map { Float($0.avgLogprob) },
                 detectedLanguage: results.first?.language ?? language,
