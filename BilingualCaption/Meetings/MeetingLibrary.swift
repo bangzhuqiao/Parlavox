@@ -1,0 +1,666 @@
+import Foundation
+import AppKit
+import AVFoundation
+
+// MARK: - 会议库（唯一数据源）
+//
+// 取代旧 NotesManager：录音、转写、翻译、声纹、总结、手记全部挂在 Meeting 聚合根上。
+// 文件夹从"存储位置"降级为"逻辑标签"——移动会议不再搬文件，只改 folderId。
+// 所有写操作立即落盘 + 更新 index.json；transcript.json 只在需要时读写。
+
+@MainActor
+final class MeetingLibrary: ObservableObject {
+    static let shared = MeetingLibrary()
+
+    @Published var meetings: [Meeting] = []
+    @Published var folders: [NoteFolder] = []
+
+    static let migrationFlag = "meetingMigrationV1Done"
+
+    private let baseDir: URL
+    private let indexFile: URL
+    private let foldersFile: URL
+
+    var activeMeetings: [Meeting] {
+        meetings.filter { !$0.isDeleted }.sorted { $0.date > $1.date }
+    }
+
+    var trashedMeetings: [Meeting] {
+        meetings.filter { $0.isDeleted }.sorted { ($0.deletedAt ?? $0.date) > ($1.deletedAt ?? $1.date) }
+    }
+
+    func meetings(inFolder folderId: UUID?) -> [Meeting] {
+        activeMeetings.filter { $0.folderId == folderId }
+    }
+
+    func meeting(id: UUID) -> Meeting? {
+        meetings.first { $0.id == id }
+    }
+
+    private init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        baseDir = support.appendingPathComponent("BilingualCaption/meetings", isDirectory: true)
+        indexFile = baseDir.appendingPathComponent("index.json")
+        foldersFile = baseDir.appendingPathComponent("folders.json")
+        try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
+        loadFolders()
+        loadIndex()
+    }
+
+    // MARK: - Bundle 路径
+
+    func bundleDir(for meetingId: UUID) -> URL? {
+        guard let m = meeting(id: meetingId) else { return nil }
+        return baseDir.appendingPathComponent(m.dirName, isDirectory: true)
+    }
+
+    private func bundleDir(forMeeting m: Meeting) -> URL {
+        baseDir.appendingPathComponent(m.dirName, isDirectory: true)
+    }
+
+    private func transcriptURL(_ m: Meeting) -> URL { bundleDir(forMeeting: m).appendingPathComponent("transcript.json") }
+    private func summaryURL(_ m: Meeting) -> URL    { bundleDir(forMeeting: m).appendingPathComponent("summary.json") }
+    private func userNoteURL(_ m: Meeting) -> URL   { bundleDir(forMeeting: m).appendingPathComponent("note.md") }
+    func audioURL(_ m: Meeting) -> URL              { bundleDir(forMeeting: m).appendingPathComponent("audio.wav") }
+
+    private func makeDirName(date: Date, id: UUID) -> String {
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyyMMdd_HHmmss"
+        return "\(fmt.string(from: date))_\(id.uuidString.prefix(6).lowercased())"
+    }
+
+    // MARK: - 创建会议
+
+    /// 录音停止时调用：立即把转写落盘成 bundle（音频随后由 attachAudio 归档）。
+    @discardableResult
+    func createMeetingFromRecording(
+        segments: [TranscriptSegment],
+        durationSeconds: Int,
+        languageMode: String,
+        folderId: UUID? = nil,
+        source: String = MeetingSource.recording
+    ) -> Meeting {
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        let noteSegs = Self.noteSegments(from: segments)
+        var meeting = Meeting(
+            dirName: "",   // 占位：dirName 依赖会议自身 id，创建后立刻回填
+            title: "会议记录 \(fmt.string(from: Date()))",
+            date: Date(),
+            durationSeconds: durationSeconds,
+            languageMode: languageMode,
+            folderId: folderId,
+            hasTranscript: !noteSegs.isEmpty,
+            source: source,
+            segmentCount: noteSegs.count
+        )
+        meeting.dirName = makeDirName(date: meeting.date, id: meeting.id)
+        writeBundle(meeting, transcript: noteSegs)
+        meetings.insert(meeting, at: 0)
+        saveIndex()
+        return meeting
+    }
+
+    /// 离线转写结果存入会议库
+    @discardableResult
+    func createMeetingFromFileTranscription(
+        fileName: String,
+        segments: [TranscriptSegment],
+        durationSeconds: Int
+    ) -> Meeting {
+        let noteSegs = Self.noteSegments(from: segments)
+        var meeting = Meeting(
+            dirName: "",
+            title: "转写：\(fileName)",
+            date: Date(),
+            durationSeconds: durationSeconds,
+            languageMode: "文件转写",
+            hasTranscript: !noteSegs.isEmpty,
+            source: MeetingSource.file,
+            segmentCount: noteSegs.count
+        )
+        meeting.dirName = makeDirName(date: meeting.date, id: meeting.id)
+        writeBundle(meeting, transcript: noteSegs)
+        meetings.insert(meeting, at: 0)
+        saveIndex()
+        return meeting
+    }
+
+    static func noteSegments(from segments: [TranscriptSegment]) -> [NoteSegment] {
+        segments
+            .filter { $0.type == .final && !$0.originalText.isEmpty }
+            .map { seg in
+                NoteSegment(
+                    timestampMs: seg.absoluteStartMs,
+                    speaker: seg.speakerLabel ?? seg.displaySpeaker,
+                    originalText: seg.originalText,
+                    translatedText: seg.translatedText
+                )
+            }
+    }
+
+    /// 录音文件归档：移入 bundle（不是复制——sessions/ 不再保留副本），返回 bundle 内新路径。
+    /// diarization 必须等新路径返回后再派发，否则文件被移走会读空。
+    @discardableResult
+    func attachAudio(meetingId: UUID, fromPath path: String) -> String? {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return nil }
+        let src = URL(fileURLWithPath: path)
+        guard FileManager.default.fileExists(atPath: src.path) else { return nil }
+        let dest = audioURL(meetings[idx])
+        do {
+            if FileManager.default.fileExists(atPath: dest.path) {
+                try FileManager.default.removeItem(at: dest)
+            }
+            try FileManager.default.moveItem(at: src, to: dest)
+            meetings[idx].hasAudio = true
+            saveMeetingMeta(meetings[idx])
+            saveIndex()
+            // 源 session 目录已空（只剩 session_meta.json），整体清掉，杜绝第二套存储世界
+            try? FileManager.default.removeItem(at: src.deletingLastPathComponent())
+            return dest.path
+        } catch {
+            NSLog("⚠️ MeetingLibrary: 音频归档失败 \(path): \(error.localizedDescription)")
+            return nil
+        }
+    }
+
+    // MARK: - 转写内容
+
+    func loadTranscript(meetingId: UUID) -> [NoteSegment] {
+        guard let m = meeting(id: meetingId),
+              let data = try? Data(contentsOf: transcriptURL(m)),
+              let segs = try? JSONDecoder().decode([NoteSegment].self, from: data) else { return [] }
+        return segs
+    }
+
+    func saveTranscript(meetingId: UUID, segments: [NoteSegment]) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        writeTranscript(meetings[idx], segments: segments)
+        meetings[idx].hasTranscript = !segments.isEmpty
+        meetings[idx].segmentCount = segments.count
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    /// 声纹回填：用最新 ASR segments 重写 transcript.json（说话人标签已更新）。
+    func updateTranscript(meetingId: UUID, fromASR segments: [TranscriptSegment]) {
+        saveTranscript(meetingId: meetingId, segments: Self.noteSegments(from: segments))
+    }
+
+    func markSpeakerCalibrated(_ meetingId: UUID) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].speakerCalibrated = true
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    /// 按发言人整理：连续同说话人合并成整段。overwrite=false 生成副本会议，原件保留。
+    @discardableResult
+    func organizeBySpeaker(meetingId: UUID, overwrite: Bool) -> Meeting? {
+        guard let source = meeting(id: meetingId) else { return nil }
+        let merged = loadTranscript(meetingId: meetingId).mergedBySpeaker()
+        guard !merged.isEmpty else { return nil }
+        if overwrite {
+            saveTranscript(meetingId: meetingId, segments: merged)
+            return meeting(id: meetingId)
+        }
+        var copy = Meeting(
+            dirName: "",
+            title: "\(source.title)（按发言人整理）",
+            date: source.date,
+            durationSeconds: source.durationSeconds,
+            languageMode: source.languageMode,
+            folderId: source.folderId,
+            tags: source.tags,
+            hasTranscript: true,
+            speakerCalibrated: source.speakerCalibrated,
+            source: source.source,
+            segmentCount: merged.count
+        )
+        copy.dirName = makeDirName(date: copy.date, id: copy.id)
+        writeBundle(copy, transcript: merged)
+        meetings.insert(copy, at: 0)
+        saveIndex()
+        return copy
+    }
+
+    // MARK: - 总结
+
+    func saveSummary(meetingId: UUID, type: String, content: String) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        var all = loadSummaries(meetingId: meetingId)
+        all[type] = content
+        if let data = try? JSONEncoder().encode(all) {
+            try? data.write(to: summaryURL(meetings[idx]))
+        }
+        meetings[idx].hasSummary = true
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    func loadSummaries(meetingId: UUID) -> [String: String] {
+        guard let m = meeting(id: meetingId),
+              let data = try? Data(contentsOf: summaryURL(m)),
+              let dict = try? JSONDecoder().decode([String: String].self, from: data) else { return [:] }
+        return dict
+    }
+
+    // MARK: - 用户手记
+
+    func saveUserNote(meetingId: UUID, text: String) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        try? text.write(to: userNoteURL(meetings[idx]), atomically: true, encoding: .utf8)
+        meetings[idx].hasUserNote = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    func loadUserNote(meetingId: UUID) -> String {
+        guard let m = meeting(id: meetingId),
+              let text = try? String(contentsOf: userNoteURL(m), encoding: .utf8) else { return "" }
+        return text
+    }
+
+    // MARK: - 会议 CRUD
+
+    func renameMeeting(_ meetingId: UUID, to title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].title = trimmed
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    /// 移动到文件夹：只改逻辑标签，bundle 位置不变（这是和旧体系的核心区别）
+    func moveMeeting(_ meetingId: UUID, toFolder folderId: UUID?) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].folderId = folderId
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    func deleteMeeting(_ meetingId: UUID) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].isDeleted = true
+        meetings[idx].deletedAt = Date()
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    func restoreMeeting(_ meetingId: UUID) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].isDeleted = false
+        meetings[idx].deletedAt = nil
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    func permanentlyDeleteMeeting(_ meetingId: UUID) {
+        guard let m = meeting(id: meetingId) else { return }
+        try? FileManager.default.removeItem(at: bundleDir(forMeeting: m))
+        meetings.removeAll { $0.id == meetingId }
+        saveIndex()
+    }
+
+    func emptyTrash() {
+        for m in trashedMeetings { permanentlyDeleteMeeting(m.id) }
+    }
+
+    // MARK: - 文件夹 CRUD（逻辑分组，不涉及文件移动）
+
+    @discardableResult
+    func createFolder(name: String, parentId: UUID? = nil) -> NoteFolder {
+        let folder = NoteFolder(id: UUID(), name: name, parentId: parentId, isDefault: false,
+                                defaultKey: nil, createdAt: Date(), sortOrder: folders.count)
+        folders.append(folder)
+        saveFolders()
+        return folder
+    }
+
+    func renameFolder(_ folder: NoteFolder, to name: String) {
+        guard !folder.isDefault, let idx = folders.firstIndex(where: { $0.id == folder.id }) else { return }
+        folders[idx].name = name
+        saveFolders()
+    }
+
+    func deleteFolder(_ folder: NoteFolder) {
+        guard !folder.isDefault else { return }
+        // 文件夹内的会议回到"未分类"，不删内容
+        for i in meetings.indices where meetings[i].folderId == folder.id {
+            meetings[i].folderId = nil
+            saveMeetingMeta(meetings[i])
+        }
+        folders.removeAll { $0.id == folder.id || $0.parentId == folder.id }
+        saveFolders()
+        saveIndex()
+    }
+
+    // MARK: - 导出
+
+    enum MeetingExportFormat: String, CaseIterable, Identifiable {
+        case markdown = "md"
+        case srt = "srt"
+        case csv = "csv"
+        var id: String { rawValue }
+        var displayName: String {
+            switch self {
+            case .markdown: return "Markdown (.md)"
+            case .srt:      return "字幕 (.srt)"
+            case .csv:      return "表格 (.csv)"
+            }
+        }
+    }
+
+    func buildMarkdown(for meeting: Meeting) -> String {
+        let segments = loadTranscript(meetingId: meeting.id)
+        let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"
+        let durStr = String(format: "%d:%02d", meeting.durationSeconds / 60, meeting.durationSeconds % 60)
+        let spk = Array(Set(segments.map(\.speaker))).sorted().joined(separator: ", ")
+
+        var md = "# \(meeting.title)\n\n"
+        md += "**日期：** \(fmt.string(from: meeting.date))  |  **时长：** \(durStr)  |  **语言：** \(meeting.languageMode)  |  **说话人：** \(spk.isEmpty ? "未知" : spk)\n\n"
+
+        let summaries = loadSummaries(meetingId: meeting.id)
+        if !summaries.isEmpty {
+            for (type, content) in summaries.sorted(by: { $0.key < $1.key }) {
+                md += "## AI 总结（\(type)）\n\n\(content)\n\n"
+            }
+        }
+        let note = loadUserNote(meetingId: meeting.id)
+        if !note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            md += "## 手记\n\n\(note)\n\n"
+        }
+        md += "---\n\n"
+        for seg in segments {
+            md += "### \(seg.displayTimestamp) — \(seg.speaker)\n\n"
+            md += "> **原文：** \(seg.originalText)\n"
+            if let t = seg.translatedText, !t.isEmpty { md += "> **译文：** \(t)\n" }
+            md += "\n"
+        }
+        return md
+    }
+
+    func exportMeeting(_ meeting: Meeting, format: MeetingExportFormat = .markdown) {
+        let content: String
+        switch format {
+        case .markdown:
+            content = buildMarkdown(for: meeting)
+        case .srt, .csv:
+            let segs = loadTranscript(meetingId: meeting.id).map { seg in
+                TranscriptSegment(
+                    channel: .local, type: .final,
+                    absoluteStartMs: seg.timestampMs,
+                    absoluteEndMs: seg.timestampMs,
+                    originalText: seg.originalText,
+                    translatedText: seg.translatedText,
+                    speakerLabel: seg.speaker,
+                    asrEngine: "meeting"
+                )
+            }
+            content = format == .srt ? ExportManager.exportSRT(segments: segs)
+                                     : ExportManager.exportCSV(segments: segs)
+        }
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(meeting.title).\(format.rawValue)"
+        panel.allowedContentTypes = [.init(filenameExtension: format.rawValue) ?? .plainText]
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            try? content.write(to: url, atomically: true, encoding: .utf8)
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    // MARK: - 统计
+
+    func storageSizeMB() -> Double {
+        guard let enumerator = FileManager.default.enumerator(
+            at: baseDir, includingPropertiesForKeys: [.fileSizeKey]) else { return 0 }
+        var total: Double = 0
+        for case let fileURL as URL in enumerator {
+            let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            total += Double(size) / 1024 / 1024
+        }
+        return total
+    }
+
+    // MARK: - 持久化
+
+    private func writeBundle(_ meeting: Meeting, transcript: [NoteSegment]) {
+        let dir = bundleDir(forMeeting: meeting)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try JSONEncoder().encode(meeting).write(to: dir.appendingPathComponent("meeting.json"))
+            if !transcript.isEmpty { writeTranscript(meeting, segments: transcript) }
+        } catch {
+            NSLog("⚠️ MeetingLibrary: 会议保存失败「\(meeting.title)」→ \(dir.path): \(error.localizedDescription)")
+            assertionFailure("会议保存失败: \(error)")
+        }
+    }
+
+    private func writeTranscript(_ meeting: Meeting, segments: [NoteSegment]) {
+        guard let data = try? JSONEncoder().encode(segments) else { return }
+        try? data.write(to: transcriptURL(meeting))
+    }
+
+    private func saveMeetingMeta(_ meeting: Meeting) {
+        guard let data = try? JSONEncoder().encode(meeting) else { return }
+        try? data.write(to: bundleDir(forMeeting: meeting).appendingPathComponent("meeting.json"))
+    }
+
+    private func saveIndex() {
+        guard let data = try? JSONEncoder().encode(meetings) else { return }
+        try? data.write(to: indexFile)
+    }
+
+    private func loadIndex() {
+        guard let data = try? Data(contentsOf: indexFile),
+              let decoded = try? JSONDecoder().decode([Meeting].self, from: data) else { return }
+        meetings = decoded.sorted { $0.date > $1.date }
+    }
+
+    private func saveFolders() {
+        if let data = try? JSONEncoder().encode(folders) { try? data.write(to: foldersFile) }
+    }
+
+    private func loadFolders() {
+        // 新体系不预置默认文件夹（未分类即够用）；旧体系迁移时会把旧文件夹带进来
+        guard let data = try? Data(contentsOf: foldersFile),
+              let decoded = try? JSONDecoder().decode([NoteFolder].self, from: data) else { return }
+        folders = decoded
+    }
+}
+
+
+// MARK: - 旧体系迁移（notes/ + sessions/ → meetings/ bundle）
+//
+// 一次性、幂等（meetingMigrationV1Done 标记 + 同 id 跳过）。
+// 原则：复制不移动——迁移完成后旧目录原样保留，用户确认无误后可手动删除。
+
+extension MeetingLibrary {
+
+    func migrateLegacyIfNeeded() {
+        let ud = UserDefaults.standard
+        guard !ud.bool(forKey: Self.migrationFlag) else { return }
+
+        let fm = FileManager.default
+        let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+        let legacyNotesDir = support.appendingPathComponent("BilingualCaption/notes", isDirectory: true)
+        let legacySessionsDir = support.appendingPathComponent("BilingualCaption/sessions", isDirectory: true)
+        guard fm.fileExists(atPath: legacyNotesDir.path) || fm.fileExists(atPath: legacySessionsDir.path) else {
+            ud.set(true, forKey: Self.migrationFlag)
+            return
+        }
+
+        var migratedNotes = 0
+        var migratedSummaries = 0
+        var matchedAudio = 0
+        var audioOnly = 0
+
+        // 1) 文件夹：旧默认文件夹 + 用户自定义文件夹，folderId 原样保留
+        let legacyFoldersFile = legacyNotesDir.appendingPathComponent("folders.json")
+        var legacyUserFolders: [NoteFolder] = []
+        if let data = try? Data(contentsOf: legacyFoldersFile),
+           let decoded = try? JSONDecoder().decode([NoteFolder].self, from: data) {
+            legacyUserFolders = decoded
+        }
+        if fm.fileExists(atPath: legacyNotesDir.path) {
+            var all = NoteFolder.defaultFolders
+            for f in legacyUserFolders where !all.contains(where: { $0.id == f.id }) { all.append(f) }
+            folders = all
+            saveFolders()
+        }
+
+        // 2) 旧笔记 → bundle（带转写的先建，纯总结的尝试挂回同源会议）
+        var legacyNotes: [AppNote] = []
+        let folderIdsToScan = (NoteFolder.defaultFolders.map(\.id) + legacyUserFolders.map(\.id))
+        for folderId in Set(folderIdsToScan) {
+            let dir = legacyNotesDir.appendingPathComponent(folderId.uuidString, isDirectory: true)
+            guard let files = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            for file in files where file.pathExtension == "json" {
+                guard let data = try? Data(contentsOf: file),
+                      let note = try? JSONDecoder().decode(AppNote.self, from: data) else { continue }
+                legacyNotes.append(note)
+            }
+        }
+
+        var pendingSummaryNotes: [AppNote] = []
+        for note in legacyNotes where !meetings.contains(where: { $0.id == note.id }) {
+            if !note.segments.isEmpty {
+                let meeting = Meeting(
+                    id: note.id,   // 沿用旧 id：幂等 + 外部引用不失效
+                    dirName: makeDirName(date: note.date, id: note.id),
+                    title: note.title.isEmpty ? "会议记录（迁移）" : note.title,
+                    date: note.date,
+                    durationSeconds: note.durationSeconds,
+                    languageMode: note.languageMode.isEmpty ? "未知" : note.languageMode,
+                    folderId: note.folderId,
+                    tags: note.tags,
+                    isDeleted: note.isDeleted,
+                    deletedAt: note.deletedAt,
+                    hasTranscript: true,
+                    hasUserNote: !(note.aiSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                    speakerCalibrated: true,   // 迁移数据视为已整理过，不再显示"待校准"
+                    source: note.sessionPath != nil ? MeetingSource.recording : MeetingSource.noteMigration,
+                    segmentCount: note.segments.count
+                )
+                writeBundle(meeting, transcript: note.segments)
+                if let body = note.aiSummary, !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    try? body.write(to: userNoteURL(meeting), atomically: true, encoding: .utf8)
+                }
+                meetings.insert(meeting, at: 0)
+                migratedNotes += 1
+            } else if let summary = note.aiSummary,
+                      !summary.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                pendingSummaryNotes.append(note)
+            }
+            // 空笔记（无转写无内容）直接丢弃
+        }
+
+        // 纯总结笔记：标题模式 "[类型] 原标题"，挂到同源会议的 summary.json
+        for note in pendingSummaryNotes {
+            if let (typeKey, baseTitle) = Self.splitSummaryTitle(note.title),
+               let target = meetings.first(where: { $0.title == baseTitle }),
+               let summary = note.aiSummary {
+                saveSummary(meetingId: target.id, type: typeKey, content: summary)
+                migratedSummaries += 1
+            } else if let summary = note.aiSummary {
+                // 找不到源会议：落成独立的"仅总结"会议，内容放手记
+                let meeting = Meeting(
+                    id: note.id,
+                    dirName: makeDirName(date: note.date, id: note.id),
+                    title: note.title,
+                    date: note.date,
+                    durationSeconds: note.durationSeconds,
+                    languageMode: note.languageMode.isEmpty ? "未知" : note.languageMode,
+                    folderId: note.folderId,
+                    tags: note.tags,
+                    isDeleted: note.isDeleted,
+                    deletedAt: note.deletedAt,
+                    hasUserNote: true,
+                    speakerCalibrated: true,
+                    source: MeetingSource.noteMigration
+                )
+                writeBundle(meeting, transcript: [])
+                try? summary.write(to: userNoteURL(meeting), atomically: true, encoding: .utf8)
+                meetings.insert(meeting, at: 0)
+                migratedNotes += 1
+            }
+        }
+
+        // 3) sessions/ 音频：按时间窗匹配到会议（note.date − sessionStart ∈ [−60s, duration+900s]，最近者胜，一对一）
+        struct SessionCand {
+            let dir: URL
+            let start: Date
+            let audio: URL
+            let duration: Double
+        }
+        var cands: [SessionCand] = []
+        let dirFmt = DateFormatter(); dirFmt.dateFormat = "yyyyMMdd_HHmmss"
+        if let dirs = try? fm.contentsOfDirectory(at: legacySessionsDir, includingPropertiesForKeys: nil, options: .skipsHiddenFiles) {
+            for dir in dirs {
+                let name = dir.lastPathComponent
+                let prefix = String(name.prefix(15))   // "yyyyMMdd_HHmmss"
+                guard let start = dirFmt.date(from: prefix) else { continue }
+                let audio = dir.appendingPathComponent("audio_raw.wav")
+                guard fm.fileExists(atPath: audio.path),
+                      let af = try? AVAudioFile(forReading: audio) else { continue }
+                let dur = Double(af.length) / af.processingFormat.sampleRate
+                cands.append(SessionCand(dir: dir, start: start, audio: audio, duration: dur))
+            }
+        }
+
+        var consumed = Set<Int>()
+        for idx in meetings.indices where !meetings[idx].hasAudio && !meetings[idx].isDeleted {
+            var best: Int? = nil
+            var bestDelta = Double.greatestFiniteMagnitude
+            for (ci, cand) in cands.enumerated() where !consumed.contains(ci) {
+                let delta = meetings[idx].date.timeIntervalSince(cand.start)
+                guard delta >= -60, delta <= cand.duration + 900 else { continue }
+                if abs(delta) < bestDelta { bestDelta = abs(delta); best = ci }
+            }
+            if let ci = best {
+                consumed.insert(ci)
+                let dest = audioURL(meetings[idx])
+                let dir = bundleDir(forMeeting: meetings[idx])
+                try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+                if (try? fm.copyItem(at: cands[ci].audio, to: dest)) != nil {
+                    meetings[idx].hasAudio = true
+                    saveMeetingMeta(meetings[idx])
+                    matchedAudio += 1
+                }
+            }
+        }
+
+        // 4) 没匹配上的录音 → "仅录音"会议（音频有价值，不能静默丢掉）
+        for (ci, cand) in cands.enumerated() where !consumed.contains(ci) {
+            let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"
+            var meeting = Meeting(
+                dirName: "",
+                title: "录音 \(fmt.string(from: cand.start))",
+                date: cand.start,
+                durationSeconds: Int(cand.duration),
+                languageMode: "未知",
+                hasAudio: true,
+                source: MeetingSource.importedAudio
+            )
+            meeting.dirName = makeDirName(date: meeting.date, id: meeting.id)
+            writeBundle(meeting, transcript: [])
+            if (try? fm.copyItem(at: cand.audio, to: audioURL(meeting))) != nil {
+                meetings.insert(meeting, at: 0)
+                audioOnly += 1
+            }
+        }
+
+        saveIndex()
+        ud.set(true, forKey: Self.migrationFlag)
+        NSLog("✅ MeetingLibrary 迁移完成：笔记 %d 场、总结回填 %d 条、音频匹配 %d 个、仅录音 %d 个（旧目录原样保留）",
+              migratedNotes, migratedSummaries, matchedAudio, audioOnly)
+    }
+
+    /// "[会议纪要] 会议记录 xxx" → ("会议纪要", "会议记录 xxx")
+    static func splitSummaryTitle(_ title: String) -> (typeKey: String, baseTitle: String)? {
+        guard title.hasPrefix("["), let close = title.firstIndex(of: "]") else { return nil }
+        let key = String(title[title.index(after: title.startIndex)..<close])
+        let base = String(title[title.index(after: close)...]).trimmingCharacters(in: .whitespaces)
+        guard !key.isEmpty, !base.isEmpty else { return nil }
+        return (key, base)
+    }
+}

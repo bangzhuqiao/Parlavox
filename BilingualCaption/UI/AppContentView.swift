@@ -16,10 +16,8 @@ struct AppContentView: View {
             Group {
                 switch navState.selected {
                 case .subtitle:  SubtitleContentView()
-                case .summary:   AISummaryView()
-                case .notes:     NotesListView()
+                case .notes:     MeetingLibraryView()
                 case .transcribe: FileTranscriptionView()
-                case .backup:    BackupView()
                 case .statistics: StatisticsView()
                 case .settings:  SettingsView()
                 }
@@ -49,7 +47,7 @@ struct AppContentView: View {
         .frame(minWidth: 800, minHeight: 500)
         .overlay(alignment: .top) { DiagnosticsBannerView() }
         .overlay(alignment: .bottom) {
-            // 事件驱动：noteSavedToast 在笔记真正落盘后由 ASREngineManager 设置，
+            // 事件驱动：noteSavedToast 在会议真正落盘后由 ASREngineManager 设置，
             // 废弃旧的"数笔记数量 + sleep(1.5s)"轮询——stop() 的 flush 最长 10s，
             // 轮询经常数不到，toast 时有时无
             if let title = asrManager.noteSavedToast {
@@ -64,7 +62,7 @@ struct AppContentView: View {
             Button("清空", role: .destructive) { asrManager.segments.removeAll() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("笔记已自动保存到「会议录音」文件夹，清空只影响当前视图。")
+            Text("会议已自动保存到「会议库」，清空只影响当前视图。")
         }
     }
 }
@@ -223,7 +221,7 @@ struct NoteSavedToast: View {
                 .foregroundStyle(.green)
                 .font(.body)
             VStack(alignment: .leading, spacing: 1) {
-                Text("笔记已保存").font(.subheadline.bold())
+                Text("会议已保存").font(.subheadline.bold())
                 Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()

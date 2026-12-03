@@ -11,6 +11,7 @@ final class FileTranscriptionState: ObservableObject {
     @Published var errorMessage: String?
     @Published var transcribedSegments: [TranscriptSegment] = []
     @Published var selectedLanguage: String = ""  // "" = auto
+    @Published var savedToLibrary = false         // 本次转写是否已存入会议库（防重复入库）
     var transcribeTask: Task<Void, Never>?
 }
 
@@ -38,7 +39,7 @@ struct FileTranscriptionView: View {
                     let panel = NSOpenPanel()
                     panel.allowedContentTypes = supportedTypes
                     panel.begin { result in
-                        if result == .OK { state.selectedFile = panel.url; state.transcribedSegments = [] }
+                        if result == .OK { state.selectedFile = panel.url; state.transcribedSegments = []; state.savedToLibrary = false }
                     }
                 }
                 .buttonStyle(.bordered)
@@ -74,6 +75,19 @@ struct FileTranscriptionView: View {
                 }
 
                 Spacer()
+
+                // 存入会议库：转写结果不再只导出了事——落成会议，进入统一的会议数据流
+                if !state.transcribedSegments.isEmpty {
+                    Button {
+                        saveToLibrary()
+                    } label: {
+                        Label(state.savedToLibrary ? "已存入会议库" : "存入会议库",
+                              systemImage: state.savedToLibrary ? "checkmark.circle.fill" : "tray.and.arrow.down")
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(state.savedToLibrary)
+                    .help("把转写结果保存为一场会议（转写 Tab 可编辑、可生成 AI 总结）")
+                }
 
                 // 导出按钮
                 if !state.transcribedSegments.isEmpty {
@@ -125,6 +139,7 @@ struct FileTranscriptionView: View {
                     state.selectedFile = url
                     state.transcribedSegments = []
                     state.errorMessage = nil
+                    state.savedToLibrary = false
                 }
             }
             return true
@@ -192,6 +207,7 @@ struct FileTranscriptionView: View {
         state.progress = 0
         state.errorMessage = nil
         state.transcribedSegments = []
+        state.savedToLibrary = false
 
         do {
             // Load and convert to 16kHz Float32 mono
@@ -293,6 +309,19 @@ struct FileTranscriptionView: View {
     }
 
     // MARK: - Export
+
+    @MainActor
+    private func saveToLibrary() {
+        let segs = state.transcribedSegments
+        guard !segs.isEmpty, let file = state.selectedFile else { return }
+        let dur = Int((segs.map(\.absoluteEndMs).max() ?? 0) / 1000)
+        MeetingLibrary.shared.createMeetingFromFileTranscription(
+            fileName: file.deletingPathExtension().lastPathComponent,
+            segments: segs,
+            durationSeconds: dur
+        )
+        state.savedToLibrary = true
+    }
 
     private func exportSegments(_ ext: String) {
         let content: String
