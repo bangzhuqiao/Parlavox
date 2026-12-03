@@ -85,12 +85,22 @@ final class NotesManager: ObservableObject {
 
     func saveNote(_ note: AppNote) {
         let dir = noteDir(for: note.folderId)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        if let data = try? JSONEncoder().encode(note) {
-            try? data.write(to: dir.appendingPathComponent("\(note.id.uuidString).json"))
+        // 不再用 try? 静默吞错：落盘失败时用户看到的是"笔记根本没生成"，无从排查
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let data = try JSONEncoder().encode(note)
+            try data.write(to: dir.appendingPathComponent("\(note.id.uuidString).json"))
+            try note.toMarkdown().write(to: dir.appendingPathComponent("\(note.id.uuidString).md"),
+                                        atomically: true, encoding: .utf8)
+        } catch {
+            NSLog("⚠️ NotesManager: 笔记保存失败「\(note.title)」→ \(dir.path): \(error.localizedDescription)")
+            assertionFailure("笔记保存失败: \(error)")
         }
-        try? note.toMarkdown().write(to: dir.appendingPathComponent("\(note.id.uuidString).md"),
-                                    atomically: true, encoding: .utf8)
+    }
+
+    /// 笔记所在目录（用于日志与用户提示）
+    func noteDirectoryURL(for folderId: UUID?) -> URL {
+        noteDir(forFolderId: folderId ?? NoteFolder.meetingsId)
     }
 
     func updateNote(_ note: AppNote) {

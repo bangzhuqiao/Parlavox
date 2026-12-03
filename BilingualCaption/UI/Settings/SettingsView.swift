@@ -82,7 +82,7 @@ final class RecognitionSettingsState: ObservableObject {
 struct RecognitionSettingsView: View {
     @StateObject private var state = RecognitionSettingsState()
     // @AppStorage 监听 UserDefaults 变化，点击"设为默认"后视图立即更新
-    @AppStorage("whisperModelId") private var selectedModelId: String = "openai_whisper-large-v3_turbo"
+    @AppStorage("whisperModelId") private var selectedModelId: String = ModelAutoUpgrade.bundledModelId
 
     // 真实 WhisperKit 模型 ID → 显示信息
     struct WhisperModel: Identifiable {
@@ -842,7 +842,8 @@ struct WhisperModelRow: View {
             } else if !isActive {
                 Button("设为默认") {
                     UserDefaults.standard.set(model.id, forKey: "whisperModelId")
-                    // 触发 ASREngineManager 下次录音用这个模型
+                    // 立即热加载，不等下次录音
+                    NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
                 }
                 .buttonStyle(.bordered)
                 .controlSize(.small)
@@ -883,8 +884,9 @@ struct WhisperModelRow: View {
                     rowState.progress = 1.0
                     rowState.isCachedLocal = true
                     rowState.isDownloading = false
-                    // 自动设为默认
+                    // 自动设为默认 + 立即热加载（正在录音会即刻接管，不用等下次录音）
                     UserDefaults.standard.set(model.id, forKey: "whisperModelId")
+                    NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
                 }
             } catch {
                 progressTask.cancel()

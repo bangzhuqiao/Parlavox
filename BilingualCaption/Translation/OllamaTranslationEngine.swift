@@ -35,6 +35,84 @@ actor OllamaTranslationEngine {
         return true   // Ollama 在线就算可用，让 translate() 自己处理模型错误
     }
 
+    /// 探测结果：把"翻译为什么没工作"分类成用户可操作的明确原因
+    enum ProbeResult {
+        case ok
+        case serviceDown                    // Ollama 进程没起
+        case modelMissing(installed: [String])  // 服务在跑但模型没 pull
+        case timeout                        // 典型：思考模型 think:false 未生效（Ollama 太旧）
+        case failure(String)
+    }
+
+    /// 真实探测：先查 /api/tags 确认模型已安装，再发一条极短测试翻译。
+    /// 只有真的能出译文才算可用——这是"英文会议没有中文字幕"的可靠判据。
+    func probe() async -> ProbeResult {
+        let (tagsURL, selectedModel, key) = await MainActor.run {
+            let m = OllamaSettingsManager.shared
+            return (m.tagsEndpoint, m.selectedModel, m.apiKey)
+        }
+        guard let url = URL(string: tagsURL) else { return .failure("endpoint 配置无效") }
+        var req = URLRequest(url: url, timeoutInterval: 3)
+        if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else {
+            return .serviceDown
+        }
+        // 模型必须真的在已安装列表里——在线但没装模型是之前"静默无翻译"的头号原因
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let models = json["models"] as? [[String: Any]] {
+            let names = models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+            let found = names.contains {
+                $0 == selectedModel || $0.hasPrefix(selectedModel.components(separatedBy: ":").first ?? selectedModel)
+            }
+            if !found { return .modelMissing(installed: names) }
+        }
+        // 真实翻译探测（短文本 + 短超时：翻译不出来说明 think/超时/配置有问题）
+        guard let result = await probeTranslate() else { return .timeout }
+        return result
+    }
+
+    private func probeTranslate() async -> ProbeResult? {
+        let (selectedModel, chatEndpoint, apiKey) = await MainActor.run {
+            let m = OllamaSettingsManager.shared
+            return (m.selectedModel, m.chatEndpoint, m.apiKey)
+        }
+        let body: [String: Any] = [
+            "model": selectedModel,
+            "stream": false,
+            "think": false,
+            "messages": [
+                ["role": "system", "content": "Translate English to Chinese. Output only the translation."],
+                ["role": "user",   "content": "Hello."]
+            ],
+            "options": ["temperature": 0.1, "num_predict": 32]
+        ]
+        guard let data = try? JSONSerialization.data(withJSONObject: body),
+              let url = URL(string: chatEndpoint) else { return .failure("endpoint 配置无效") }
+        var req = URLRequest(url: url, timeoutInterval: 10)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
+        req.httpBody = data
+
+        do {
+            let (resp, _) = try await URLSession.shared.data(for: req)
+            if let json = try? JSONSerialization.jsonObject(with: resp) as? [String: Any] {
+                if let err = json["error"] as? String { return .failure("Ollama: \(err)") }
+                if let content = (json["message"] as? [String: Any])?["content"] as? String,
+                   !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    return .ok
+                }
+                return .failure("响应为空（思考额度吃掉了输出，请升级 Ollama）")
+            }
+            return .failure("响应格式错误")
+        } catch let e as URLError where e.code == .timedOut {
+            return nil   // → .timeout
+        } catch {
+            return .failure(error.localizedDescription)
+        }
+    }
+
     /// direction: "en→zh", "zh→en", or "cleanup"
     func translate(_ text: String, direction: String) async -> String? {
         let system: String

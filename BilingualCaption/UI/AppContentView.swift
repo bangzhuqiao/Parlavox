@@ -101,12 +101,26 @@ struct SubtitleContentView: View {
 
             SubtitleScrollView(segments: asrManager.segments)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                // 笔记保存成功的轻提示：录音→笔记的闭环反馈
+                .overlay(alignment: .bottom) {
+                    if let title = asrManager.noteSavedToast {
+                        Label("笔记已保存：\(title)", systemImage: "checkmark.circle.fill")
+                            .font(.caption)
+                            .foregroundColor(.green)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(.ultraThinMaterial, in: Capsule())
+                            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
+                            .padding(.bottom, 12)
+                            .transition(.move(edge: .bottom).combined(with: .opacity))
+                    }
+                }
 
             // 底部状态栏：语音/翻译模型选择器（始终可见，不遮字幕）
             ModelStatusBar()
                 .environmentObject(asrManager)
         }
         .animation(.easeInOut(duration: 0.3), value: asrManager.whisperLoaded)
+        .animation(.easeInOut(duration: 0.25), value: asrManager.noteSavedToast)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -263,94 +277,26 @@ struct ModelStatusBar: View {
     @StateObject private var upgrade = ModelAutoUpgrade.shared
     @StateObject private var monitor = WhisperDownloadMonitor.shared
     @ObservedObject private var ollamaSettings = OllamaSettingsManager.shared
-    @AppStorage("whisperModelId") private var whisperModelId: String = "openai_whisper-large-v3-v20240930_turbo_632MB"
 
     private let whisperModels: [(id: String, label: String)] = [
-        ("openai_whisper-small",                           "Whisper Small"),
-        ("openai_whisper-large-v3-v20240930_turbo_632MB",  "Whisper Turbo 精简 ★"),
-        ("openai_whisper-large-v3_turbo",                  "Whisper Turbo 完整"),
-        ("openai_whisper-large-v3-v20240930_626MB",        "Whisper Large-v3 精简"),
-        ("openai_whisper-large-v3",                        "Whisper Large-v3"),
+        ("openai_whisper-tiny",                          "Tiny（内置·保底）"),
+        ("openai_whisper-small",                         "Small（推荐）"),
+        ("openai_whisper-large-v3-v20240930_turbo_632MB", "Turbo 精简"),
+        ("openai_whisper-large-v3_turbo",                "Turbo 完整"),
+        ("openai_whisper-large-v3-v20240930_626MB",      "Large-v3 精简"),
+        ("openai_whisper-large-v3",                      "Large-v3 完整"),
     ]
-
-    private var whisperLabel: String {
-        whisperModels.first { $0.id == whisperModelId }?.label
-            ?? whisperModelId.components(separatedBy: "_").last ?? whisperModelId
-    }
-
-    // 翻译可用：从最近的 debugLog 条目推断
-    private var translationReady: Bool {
-        asrManager.debugLog.reversed().first { $0.contains("Ollama") }?.contains("✅") == true
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             Divider()
             HStack(spacing: 0) {
-                // ── 语音识别模型选择器 ──
-                Menu {
-                    ForEach(whisperModels, id: \.id) { m in
-                        Button {
-                            whisperModelId = m.id
-                            UserDefaults.standard.set(m.id, forKey: "whisperModelId")
-                            Task { await asrManager.reloadWhisperForCurrentSettings() }
-                        } label: {
-                            Label(m.label, systemImage: m.id == whisperModelId ? "checkmark" : "")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "waveform").font(.caption2).foregroundStyle(.secondary)
-                        if asrManager.whisperLoaded {
-                            Text(whisperLabel).font(.caption2)
-                            Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
-                        } else if monitor.isDownloading {
-                            Text("下载 \(Int(monitor.downloadProgress * 100))%").font(.caption2).foregroundStyle(.secondary)
-                            ProgressView(value: monitor.downloadProgress).frame(width: 50).scaleEffect(y: 0.6)
-                        } else {
-                            ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
-                            Text("编译中…").font(.caption2).foregroundStyle(.secondary)
-                        }
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
+                whisperSection
                 Divider().frame(height: 12).padding(.horizontal, 4)
-
-                // ── 翻译模型选择器 ──
-                Menu {
-                    ForEach(["qwen3:4b", "qwen3:8b", "qwen2.5:3b", "qwen2.5:7b",
-                             "llama3.2:3b", "mistral:7b"], id: \.self) { m in
-                        Button {
-                            ollamaSettings.selectedModel = m
-                        } label: {
-                            Label(m, systemImage: m == ollamaSettings.selectedModel ? "checkmark" : "")
-                        }
-                    }
-                    Divider()
-                    Text("在设置页配置更多模型").font(.caption2)
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "globe").font(.caption2).foregroundStyle(.secondary)
-                        Text(ollamaSettings.selectedModel).font(.caption2)
-                        Circle()
-                            .fill(translationReady ? Color.green : Color.orange)
-                            .frame(width: 5, height: 5)
-                        Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-
+                translationSection
                 Spacer()
-
-                // 如果 Whisper 还在下载，右侧显示进度文字
-                if !asrManager.whisperLoaded && monitor.isDownloading {
+                // 下载中右侧显示进度文字
+                if monitor.isDownloading {
                     Text(monitor.downloadedText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
                         .padding(.trailing, 8)
                 }
@@ -358,8 +304,133 @@ struct ModelStatusBar: View {
             .padding(.horizontal, 4).padding(.vertical, 2)
             .background(Color(NSColor.windowBackgroundColor))
         }
-        .onAppear { monitor.startMonitoring() }
+        .onAppear {
+            monitor.startMonitoring()
+            // 刷新 Ollama 已安装模型列表，翻译下拉只列真实存在的模型
+            Task { await ollamaSettings.testAndRefresh() }
+        }
         .onDisappear { monitor.stopMonitoring() }
+    }
+
+    // MARK: - 语音识别（显示实际加载的模型，不是设置里的目标值）
+
+    @ViewBuilder
+    private var whisperSection: some View {
+        if asrManager.whisperLoadFailed {
+            // 失败态：整组就是一个重试按钮（Menu 标签里的子按钮接不到点击）
+            Button { asrManager.retryWhisperLoad() } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption2)
+                    Text("识别不可用·点我重试").font(.caption2).foregroundStyle(.orange)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 4)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Whisper 加载失败（已重试 3 次），当前由系统识别工作。点击重新加载")
+        } else {
+        Menu {
+            ForEach(whisperModels, id: \.id) { m in
+                let available = upgrade.isModelAvailable(m.id)
+                Button {
+                    if available {
+                        UserDefaults.standard.set(m.id, forKey: "whisperModelId")
+                        asrManager.reloadWhisperForCurrentSettings()
+                    } else {
+                        // 未下载：先下载再切换，避免静默拉一个近 1GB 的下载却假装已切换
+                        upgrade.downloadAndSwitch(m.id)
+                    }
+                } label: {
+                    Label {
+                        HStack {
+                            Text(m.label)
+                            if !available { Text("未下载").font(.caption2).foregroundStyle(.secondary) }
+                        }
+                    } icon: {
+                        // 勾打在"实际加载"的模型上——这是唯一可信的选中态
+                        Image(systemName: m.id == asrManager.loadedModelName ? "checkmark" : "")
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "waveform").font(.caption2).foregroundStyle(.secondary)
+                whisperStatusContent
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .help(whisperTooltip)
+        }
+    }
+
+    @ViewBuilder
+    private var whisperStatusContent: some View {
+        if let pending = asrManager.pendingModelId {
+            // 切换中：明确告诉用户目标模型还没就位，不假装已切换
+            ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
+            Text("切换到 \(whisperDisplayName(pending)) 中…").font(.caption2).foregroundStyle(.secondary)
+        } else if asrManager.whisperLoaded, let loaded = asrManager.loadedModelName {
+            Text(whisperDisplayName(loaded)).font(.caption2)
+            Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
+        } else if monitor.isDownloading {
+            Text("下载 \(Int(monitor.downloadProgress * 100))%").font(.caption2).foregroundStyle(.secondary)
+            ProgressView(value: monitor.downloadProgress).frame(width: 50).scaleEffect(y: 0.6)
+        } else {
+            ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
+            Text("编译中…").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var whisperTooltip: String {
+        if let pending = asrManager.pendingModelId {
+            return "正在切换到 \(pending)（下载/编译中），当前实际使用：\(asrManager.loadedModelName ?? "系统识别")"
+        }
+        if let loaded = asrManager.loadedModelName { return "实际使用：\(loaded)" }
+        return "Whisper 未加载，当前由系统识别（SFSpeechRecognizer）工作"
+    }
+
+    // MARK: - 翻译（只列 Ollama 里真实安装的模型；状态点反映探测结果）
+
+    @ViewBuilder
+    private var translationSection: some View {
+        Menu {
+            if ollamaSettings.availableModels.isEmpty {
+                Text(ollamaSettings.connectionStatus.isConnected ? "已连接但无可用模型" : "Ollama 未连接")
+                    .font(.caption2)
+                Button("重新检测") { Task { await ollamaSettings.testAndRefresh() } }
+            } else {
+                ForEach(ollamaSettings.availableModels) { m in
+                    Button {
+                        ollamaSettings.selectedModel = m.name
+                        // 切换后立即重探（真实测试翻译），状态点跟着变
+                        asrManager.refreshTranslationAvailability()
+                    } label: {
+                        Label(m.name,
+                              systemImage: m.name == ollamaSettings.selectedModel ? "checkmark" : "")
+                    }
+                }
+            }
+            Divider()
+            Text("在设置页配置更多模型").font(.caption2)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "globe").font(.caption2).foregroundStyle(.secondary)
+                Text(ollamaSettings.selectedModel).font(.caption2)
+                Circle()
+                    .fill(asrManager.translationActive ? Color.green : Color.orange)
+                    .frame(width: 5, height: 5)
+                Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        // 探测状态的原文（"就绪：qwen3:4b" / "模型未安装" / "Ollama 未运行"…）
+        .help(asrManager.translationStatus)
     }
 }
 

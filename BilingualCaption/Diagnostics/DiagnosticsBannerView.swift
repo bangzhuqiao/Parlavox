@@ -142,6 +142,7 @@ final class WhisperDownloadMonitor: ObservableObject {
 
     // 各模型的预期大小（字节）
     private let modelSizes: [String: Int64] = [
+        "openai_whisper-tiny":                             46_000_000,
         "openai_whisper-small":                           220_000_000,
         "openai_whisper-large-v3-v20240930_turbo_632MB": 632_000_000,
         "openai_whisper-large-v3_turbo":                 954_000_000,
@@ -159,7 +160,12 @@ final class WhisperDownloadMonitor: ObservableObject {
     private var lastBytes: Int64 = 0
     private var lastTime: Date = Date()
     private var baselineBytes: Int64 = 0   // 开始监控前的缓存大小
-    private var expectedTotal: Int64 = 632_000_000  // 默认 632MB turbo
+    /// 当前监控的模型（自动升级下载 small、状态栏下载大模型时，下载目标≠设置里的当前模型，
+    /// 必须从调用方传入，不能从设置回读）
+    var monitoredModelId: String =
+        UserDefaults.standard.string(forKey: "whisperModelId") ?? ModelAutoUpgrade.bundledModelId
+    /// 预期大小跟着 monitoredModelId 走
+    private var expectedTotal: Int64 { modelSizes[monitoredModelId] ?? 632_000_000 }
 
     var statusText: String {
         if isDownloading {
@@ -185,9 +191,8 @@ final class WhisperDownloadMonitor: ObservableObject {
     private init() {}
 
     func startMonitoring() {
-        // 读取当前选择的模型大小
-        let modelId = UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-large-v3-v20240930_turbo_632MB"
-        expectedTotal = modelSizes[modelId] ?? 632_000_000
+        guard timer == nil else { return }   // 幂等：状态栏和自动升级可能同时调用
+        // monitoredModelId 由调用方负责设置，这里不从设置回读
         baselineBytes = cacheSize()
         lastBytes = baselineBytes
         lastTime = Date()

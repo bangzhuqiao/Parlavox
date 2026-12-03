@@ -50,10 +50,17 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     }
     private var silenceSamplesNeeded: Int {
         let ms = UserDefaults.standard.double(forKey: "silenceMs")
-        return Int(max(300, ms > 0 ? ms : 800) / 1000.0 * sampleRate)
+        let base = max(300, ms > 0 ? ms : 800)
+        // 英文会话强制更长静音窗：英文从句间停顿短，窗口太短 tiny/small 没有足够
+        // 上下文，输出会丢标点（"英文标点很少"的主因之一）
+        let effective = (language == "en") ? max(base, 1200) : base
+        return Int(effective / 1000.0 * sampleRate)
     }
     /// 低于此数量的"有声"采样不送 Whisper，防止静音段幻听（"谢谢观看"等）
-    private var minSpeechSamples: Int { Int(sampleRate * 0.15) }
+    /// 英文提高到 0.4s：过短的英文片段同样会导致标点缺失
+    private var minSpeechSamples: Int {
+        Int(sampleRate * (language == "en" ? 0.4 : 0.15))
+    }
     private var maxBufferSamples: Int { Int(sampleRate * 25) }
 
     /// SF 健康时 Whisper partial 是无用功（算完即丢弃），由管理器在 SF 超时时开启
@@ -271,7 +278,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         guard !job.samples.isEmpty, let wk = whisperKit else { return }
 
         let lang: String? = job.language.isEmpty ? nil : job.language
-        let options = DecodingOptions(
+        var options = DecodingOptions(
             task: .transcribe,
             language: lang,
             temperature: 0.0,
@@ -285,6 +292,12 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             compressionRatioThreshold: 2.4,
             logProbThreshold: -1.0
         )
+        // 英文标点引子：给解码器一段标点丰富的上文做条件，tiny/small 的英文标点
+        // 覆盖率会明显改善（Whisper 的输出风格强烈跟随 prompt）
+        if lang == "en", let tokenizer = wk.tokenizer {
+            options.promptTokens = tokenizer.encode(
+                text: "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?")
+        }
 
         do {
             let results = try await wk.transcribe(audioArray: job.samples, decodeOptions: options)

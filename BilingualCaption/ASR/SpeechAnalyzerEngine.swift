@@ -130,13 +130,14 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
             DispatchQueue.main.async {
                 guard let self, gen == self.generation else { return }   // 丢弃旧 task 的回调
                 if let text {
+                    self.restartAttempt = 0   // 收到结果说明识别服务已恢复
                     if isFinal {
                         self.idleFinalizeItem?.cancel()
                         self.emit(text: text.isEmpty ? self.lastPartialText : text, isPartial: false)
                         self.lastPartialText = ""
                         if !self.isRunning { self.finalDeliveredAfterStop = true }
-                        if self.isRunning, let rec = self.recognizer, rec.isAvailable {
-                            self.startNewTask(with: rec)
+                        if self.isRunning, let rec = self.recognizer {
+                            self.scheduleTaskRestart(gen: gen, rec: rec, delay: 0.1)
                         }
                     } else if !text.isEmpty {
                         self.lastPartialText = text
@@ -148,16 +149,35 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
                     if errCode != 1110 && errCode != 203 {
                         self.onError?("SFSpeech error \(errCode): \(errDesc ?? "")")
                     }
-                    guard self.isRunning, let rec = self.recognizer, rec.isAvailable else { return }
+                    guard self.isRunning, let rec = self.recognizer else { return }
                     if self.selfSegmentation { self.emit(text: self.lastPartialText, isPartial: false) }
                     self.lastPartialText = ""
                     self.utteranceStartMs = -1
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                        guard gen == self.generation, self.isRunning else { return }
-                        self.startNewTask(with: rec)
-                    }
+                    self.scheduleTaskRestart(gen: gen, rec: rec, delay: 0.3)
                 }
             }
+        }
+    }
+
+    private var restartAttempt = 0
+
+    /// 重启识别任务。识别服务暂时不可用（isAvailable=false）时指数退避重试最多 5 次，
+    /// 不再静默放弃——静默放弃撞上服务抖动就永久停识别，表现为"录一段时间后不再出字"。
+    private func scheduleTaskRestart(gen: Int, rec: SFSpeechRecognizer, delay: TimeInterval) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, gen == self.generation, self.isRunning else { return }
+            guard rec.isAvailable else {
+                self.restartAttempt += 1
+                guard self.restartAttempt <= 5 else {
+                    self.onError?("SFSpeechRecognizer 持续不可用，请停止后重新开始录音")
+                    return
+                }
+                let next = min(8.0, 0.5 * pow(2.0, Double(self.restartAttempt)))
+                self.scheduleTaskRestart(gen: gen, rec: rec, delay: next)
+                return
+            }
+            self.restartAttempt = 0
+            self.startNewTask(with: rec)
         }
     }
 

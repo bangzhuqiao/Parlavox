@@ -7,22 +7,55 @@ final class TranslationCoordinator {
 
     private let engine = OllamaTranslationEngine()
     private(set) var isEnabled = false
+    /// 翻译状态原文（"就绪：qwen3:4b" / 具体失败原因）——状态栏与日志展示真实状态用
+    private(set) var statusText = "未启用"
+    /// 状态/失败上达（manager 接到日志区，用户可见，不再只进控制台）
+    var onLog: (@MainActor (String) -> Void)?
+    private var lastFailLogAt = Date.distantPast
 
     // MARK: - Lifecycle
 
-    /// 检查 Ollama 可用性，更新 isEnabled。返回是否可用。
+    /// 真实探测：发一条极短测试翻译，通过才算可用。
+    /// "Ollama 在线"不代表模型已安装，更不代表能出译文（思考模型超时等），
+    /// 这就是为什么之前"检查了可用"但英文字幕一直没有中文。
     @discardableResult
     func prepare(for mode: MeetingMode) async -> Bool {
         guard mode.needsTranslation else {
             isEnabled = false
+            statusText = "未启用"
             return false
         }
-        let available = await engine.checkAvailability()
-        isEnabled = available
-        return available
+        let result = await engine.probe()
+        let model = await MainActor.run { OllamaSettingsManager.shared.selectedModel }
+        switch result {
+        case .ok:
+            isEnabled = true
+            statusText = "就绪：\(model)"
+            onLog?("翻译 ✅ 就绪（\(model)，探测翻译通过）")
+        case .serviceDown:
+            isEnabled = false
+            statusText = "Ollama 未运行（请先执行 ollama serve）"
+            onLog?("翻译 ❌ Ollama 未运行 → 请先执行 ollama serve")
+        case .modelMissing(let installed):
+            isEnabled = false
+            statusText = "模型 \(model) 未安装"
+            onLog?("翻译 ❌ 模型 \(model) 未安装 → 请执行: ollama pull \(model)；已安装: \(installed.joined(separator: ", "))")
+        case .timeout:
+            isEnabled = false
+            statusText = "探测超时（可能是思考模型未关 thinking，请升级 Ollama 至最新版）"
+            onLog?("翻译 ❌ 探测超时 → 若模型是 qwen3 等思考模型，请升级 Ollama（think:false 需要较新版本）")
+        case .failure(let detail):
+            isEnabled = false
+            statusText = "不可用：\(detail)"
+            onLog?("翻译 ❌ \(detail)")
+        }
+        return isEnabled
     }
 
-    func disable() { isEnabled = false }
+    func disable() {
+        isEnabled = false
+        statusText = "未启用"
+    }
 
     var shouldDispatch: Bool {
         isEnabled || UserDefaults.standard.bool(forKey: "textCleanup")
@@ -49,15 +82,24 @@ final class TranslationCoordinator {
                 async let cleanTask = self.engine.translate(text, direction: "cleanup")
                 async let transTask = self.engine.translate(text, direction: direction)
                 let (cleaned, translated) = await (cleanTask, transTask)
+                if translated == nil { self.reportTranslateFailure() }
                 await MainActor.run { onUpdate(segmentId, cleaned, translated) }
             } else if doCleanup {
                 let cleaned = await self.engine.translate(text, direction: "cleanup")
                 await MainActor.run { onUpdate(segmentId, cleaned, nil) }
             } else {
                 let translated = await self.engine.translate(text, direction: direction)
+                if translated == nil { self.reportTranslateFailure() }
                 await MainActor.run { onUpdate(segmentId, nil, translated) }
             }
         }
+    }
+
+    /// 翻译失败上达日志（30s 限频，避免刷屏）；连续失败时提示用户检查状态栏
+    private func reportTranslateFailure() {
+        guard Date().timeIntervalSince(lastFailLogAt) > 30 else { return }
+        lastFailLogAt = Date()
+        onLog?("翻译失败（可能是模型被卸载或服务中断）→ 点底部状态栏的翻译模型重新选择以重探")
     }
 
     // MARK: - Direction

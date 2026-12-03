@@ -60,6 +60,9 @@ extension Notification.Name {
 final class ModelAutoUpgrade: ObservableObject {
     static let shared = ModelAutoUpgrade()
 
+    /// 随 App 打包的内置模型（Resources/WhisperModels/<id>），也是全局默认模型
+    static let bundledModelId = "openai_whisper-tiny"
+
     @Published var smallState: ModelDownloadState = .notStarted
 
     private let smallModelId = "openai_whisper-small"
@@ -69,7 +72,42 @@ final class ModelAutoUpgrade: ObservableObject {
     }
 
     var isSmallDownloaded: Bool {
-        FileManager.default.fileExists(atPath: hfCacheDir.appendingPathComponent(smallModelId).path)
+        isModelAvailable(smallModelId)
+    }
+
+    /// 模型是否已在本地可用（内置 or HF 缓存已下载）——状态栏菜单标注"已下载/未下载"用
+    func isModelAvailable(_ modelId: String) -> Bool {
+        if modelId == Self.bundledModelId {
+            // 内置模型以 App 包内资源为准（资源缺失时诚实返回 false）
+            return Bundle.main.url(forResource: modelId, withExtension: nil,
+                                   subdirectory: "WhisperModels") != nil
+        }
+        return FileManager.default.fileExists(atPath: hfCacheDir.appendingPathComponent(modelId).path)
+    }
+
+    /// 状态栏菜单选择"未下载"的模型时调用：先下载，完成后设为默认并热切换。
+    /// 直接切设置会让 ensureWhisperLoaded 静默拉一个近 1GB 的下载，用户以为已切换。
+    func downloadAndSwitch(_ modelId: String) {
+        Task {
+            // 状态栏进度条的分母要跟下载目标一致
+            WhisperDownloadMonitor.shared.monitoredModelId = modelId
+            do {
+                // load:false = 只下载不占内存；完成后再交给管理器热加载
+                let config = WhisperKitConfig(
+                    model: modelId,
+                    modelEndpoint: DownloadMirrorManager.shared.selectedURL,
+                    verbose: false,
+                    logLevel: .error,
+                    load: false,
+                    download: true
+                )
+                _ = try await WhisperKit(config)
+                UserDefaults.standard.set(modelId, forKey: "whisperModelId")
+                NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
+            } catch {
+                NSLog("⚠️ 模型 \(modelId) 下载失败: \(error.localizedDescription)")
+            }
+        }
     }
 
     /// 启动时调用：若 small 未下载就后台静默下载。
@@ -83,6 +121,7 @@ final class ModelAutoUpgrade: ObservableObject {
     }
 
     private func download() async {
+        WhisperDownloadMonitor.shared.monitoredModelId = smallModelId
         do {
             // load:false = 只下载，不加载进内存（不影响当前正在用的引擎）
             let config = WhisperKitConfig(
@@ -108,4 +147,13 @@ final class ModelAutoUpgrade: ObservableObject {
     }
 
     private init() {}
+}
+
+/// 模型显示名（底部状态栏 / 日志用）
+func whisperDisplayName(_ id: String) -> String {
+    if id.contains("tiny")  { return "Tiny（内置）" }
+    if id.contains("small") { return "Small" }
+    if id.contains("turbo") { return "Large-v3 Turbo" }
+    if id.contains("large") { return "Large-v3" }
+    return id
 }

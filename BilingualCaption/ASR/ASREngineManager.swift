@@ -58,6 +58,18 @@ final class ASREngineManager: ObservableObject {
     @Published var currentMeetingMode: MeetingMode = .english
     @Published var currentSpeaker: String = "Speaker A"
     @Published var whisperLoaded = false
+    /// 实际加载完成、正在干活的模型 id（状态栏必须显示这个，而不是设置里的"目标"值）
+    @Published var loadedModelName: String?
+    /// 非 nil 表示正在向这个模型切换（下载/编译中）——状态栏据此显示"切换中"而非假装已切换
+    @Published var pendingModelId: String?
+    /// 重试 3 次仍失败后置 true：状态栏显示"兜底中 + 重试按钮"，不再假装正常
+    @Published var whisperLoadFailed = false
+    /// 翻译真实状态：探测通过才为 true（不是"Ollama 在线"这种宽松判断）
+    @Published var translationActive = false
+    /// 翻译状态的原文描述（探测失败原因/就绪信息），状态栏 tooltip 与日志用
+    @Published var translationStatus = "未启用"
+    /// 笔记保存成功的轻提示（3s 自动消失），让"录音→笔记"闭环对用户可见
+    @Published var noteSavedToast: String?
     @Published var debugLog: [String] = []
 
     // MARK: - Internal State
@@ -70,6 +82,7 @@ final class ASREngineManager: ObservableObject {
     // Whisper 状态精细化：loaded = 模型在内存里；active = 本次录音正在用
     private var whisperActive = false
     private var whisperLoadTask: Task<Void, Never>?
+    private var whisperRetryCount = 0
 
     // 双引擎协调：Whisper 出 final 后，丢弃早于此时间戳的 SF partial（防来回跳字）
     private var sfIgnoreBeforeMs: Int64 = 0
@@ -78,8 +91,18 @@ final class ASREngineManager: ObservableObject {
     // Whisper 闲置自动释放：停录 10 分钟后释放模型内存（下次录音按 ensureWhisperLoaded 重载）
     private var whisperIdleTask: Task<Void, Never>?
 
+    // 持续看门狗：SF 的系统识别服务僵死时既不回调 result 也不回调 error，
+    // 只能靠"音频还在进 + 长时间无结果"发现（一次性 30s 检查覆盖不了会议中途僵死）
+    private var lastResultAt = Date.distantPast
+    private var feedCount = 0
+    private var lastWatchdogFeedCount = 0
+    private var watchdogTimer: Timer?
+
+    // 默认 tiny：随 App 内置，首次运行零下载即用；ModelAutoUpgrade 会后台
+    // 下载 small 并自动升级；large 系列在设置页/状态栏手动下载。默认 large-v3_turbo
+    // 意味着首次录音要下载 954MB——这是"一直加载模型"反复出现的根源
     private var configuredWhisperModelId: String {
-        UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-large-v3_turbo"
+        UserDefaults.standard.string(forKey: "whisperModelId") ?? ModelAutoUpgrade.bundledModelId
     }
 
     // MARK: - Sub-services
@@ -95,12 +118,18 @@ final class ASREngineManager: ObservableObject {
 
     static var isWhisperActive: Bool = false
 
+    /// 全局弱引用：状态栏下拉切换、翻译模型重探等场景需要触达当前实例
+    static weak var shared: ASREngineManager?
+
     // MARK: - Init
 
     init() {
+        ASREngineManager.shared = self
         speakerTracker.onSpeakerChanged = { [weak self] name in
             self?.currentSpeaker = name
         }
+        // 翻译失败/状态变化上达到日志区（用户可见，不再只进控制台）
+        translationCoordinator.onLog = { [weak self] msg in self?.log(msg) }
         // Small 模型下载完成后热切换（用户无感知）
         NotificationCenter.default.addObserver(
             forName: .whisperModelUpgraded, object: nil, queue: .main
@@ -111,8 +140,25 @@ final class ASREngineManager: ObservableObject {
 
     /// Small/Large 下载完成后调用：按最新 UserDefaults 重新加载模型并热接管 final。
     func reloadWhisperForCurrentSettings() {
+        whisperRetryCount = 0
+        whisperLoadFailed = false
         ensureWhisperLoaded()
         log("模型升级通知：重新加载 \(configuredWhisperModelId)")
+    }
+
+    /// 状态栏"重试"按钮入口
+    func retryWhisperLoad() {
+        log("手动重试 Whisper 加载")
+        reloadWhisperForCurrentSettings()
+    }
+
+    /// 状态栏切换翻译模型后调用：立即重探（真实翻译探测，不是只查服务在线）
+    func refreshTranslationAvailability() {
+        guard currentMeetingMode.needsTranslation else { return }
+        Task {
+            let ok = await translationCoordinator.prepare(for: currentMeetingMode)
+            self.translationActive = ok
+        }
     }
 
     // MARK: - Logging
@@ -201,6 +247,13 @@ final class ASREngineManager: ObservableObject {
         lastSFPartialAt = .distantPast
         whisperActive = false
         whisperIdleTask?.cancel()   // 录音开始，取消闲置释放计时器
+        lastResultAt = Date()
+        feedCount = 0
+        lastWatchdogFeedCount = 0
+        watchdogTimer?.invalidate()
+        watchdogTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.watchdogCheck() }
+        }
 
         log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
 
@@ -225,30 +278,18 @@ final class ASREngineManager: ObservableObject {
         // WhisperKit：保证按当前设置的模型加载，加载完立刻接管 final
         ensureWhisperLoaded()
 
-        // SF 看门狗：30s 内无任何 segment，说明 SF 已静默死亡，重建引擎
-        Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 30_000_000_000)
-            guard let self, self.isRecording, self.segments.isEmpty else { return }
-            self.log("⚠️ 看门狗：30s 无 segment，重建 SF 引擎")
-            await self.partialEngine?.stop()
-            let sf = self.makeSFEngine(meetingMode: self.currentMeetingMode)
-            sf.selfSegmentation = !self.whisperActive
-            self.sfEngine = sf
-            self.partialEngine = sf
-            do { try await sf.start() } catch { self.log("看门狗 SF 重建失败: \(error.localizedDescription)") }
-        }
-
-        // 翻译可用性检查（异步，不阻塞录音启动）
+        // 翻译可用性：真实探测（发一条测试翻译），不再只看"Ollama 在线"
         if meetingMode.needsTranslation {
+            translationStatus = "探测中…"
             Task {
                 let ok = await translationCoordinator.prepare(for: meetingMode)
-                let model = OllamaSettingsManager.shared.selectedModel
-                self.log(ok
-                    ? "Ollama ✅ 可用，模型 \(model) 已就绪，翻译开启"
-                    : "Ollama ❌ 不可用（模型 \(model) 未安装或服务未运行）→ 请在设置页安装模型或检查 ollama serve")
+                self.translationActive = ok
+                self.translationStatus = self.translationCoordinator.statusText
             }
         } else {
             translationCoordinator.disable()
+            translationActive = false
+            translationStatus = "中文会议，未启用"
             log("中文会议：翻译已关闭")
         }
 
@@ -280,6 +321,8 @@ final class ASREngineManager: ObservableObject {
         whisperActive = false
         partialEngine = nil
         sfEngine = nil
+        watchdogTimer?.invalidate()
+        watchdogTimer = nil
 
         // 还停在 partial 的最后一句（Whisper 没来得及定稿）直接转正
         for i in segments.indices where segments[i].type == .partial {
@@ -298,7 +341,14 @@ final class ASREngineManager: ObservableObject {
                 languageMode: currentMeetingMode.displayName
             )
             lastRecordingNoteId = note.id
-            log("笔记已保存: \"\(note.title)\"")
+            let dir = NotesManager.shared.noteDirectoryURL(for: note.folderId)
+            log("笔记已保存: \"\(note.title)\"（\(segsToSave.count) 段）→ \(dir.path)")
+            // 轻提示让用户立刻看到闭环，3s 自动消失
+            noteSavedToast = note.title
+            Task { [weak self] in
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                self?.noteSavedToast = nil
+            }
         } else {
             log("⚠️ 无段落，不创建笔记（录音太短或麦克风无声）")
         }
@@ -315,6 +365,7 @@ final class ASREngineManager: ObservableObject {
             guard let self, !self.isRecording else { return }
             self.whisperEngine = nil
             self.whisperLoaded = false
+            self.loadedModelName = nil   // 状态栏要如实显示"未加载"
             ASREngineManager.isWhisperActive = false
             self.log("Whisper 闲置 10 分钟，已释放内存（下次录音自动重载）")
         }
@@ -333,27 +384,52 @@ final class ASREngineManager: ObservableObject {
         if whisperLoadTask != nil, whisperEngine?.modelName == wantModel { return }
 
         // 没加载，或设置里换了模型 → 重新加载
+        if whisperEngine?.modelName != wantModel {
+            // 换模型是新的用户意图，重置失败/重试状态
+            whisperRetryCount = 0
+            whisperLoadFailed = false
+        }
         whisperLoadTask?.cancel()
         whisperLoaded = false
+        pendingModelId = wantModel
         ASREngineManager.isWhisperActive = false
         let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
         whisperEngine = wk
-        log("WhisperKit 加载中（首次需下载模型 + CoreML 编译）")
+        log("WhisperKit 加载中（首次需下载模型 + CoreML 编译）: \(wantModel)")
         whisperLoadTask = Task { [weak self] in
             do {
                 try await wk.start()
             } catch {
-                guard let self, self.whisperEngine === wk else { return }
+                guard let self, self.whisperEngine === wk, !Task.isCancelled else { return }
                 self.whisperLoadTask = nil
                 self.whisperEngine = nil
-                self.log("WhisperKit 加载失败: \(error.localizedDescription)，SF 兜底")
+                self.whisperRetryCount += 1
+                // 下载失败多为网络抖动：退避自动重试 3 次，不再一次失败就永久 SF 兜底
+                guard self.whisperRetryCount <= 3 else {
+                    self.whisperLoadFailed = true
+                    self.pendingModelId = nil
+                    self.log("WhisperKit 加载失败: \(error.localizedDescription)，已重试 3 次，SF 兜底")
+                    return
+                }
+                let delay = Double(self.whisperRetryCount) * 10   // 10s / 20s / 30s
+                self.log("WhisperKit 加载失败: \(error.localizedDescription)，\(Int(delay))s 后第 \(self.whisperRetryCount) 次重试")
+                self.whisperLoadTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64(delay) * 1_000_000_000)
+                    guard let self, !Task.isCancelled else { return }
+                    self.whisperLoadTask = nil
+                    self.ensureWhisperLoaded()
+                }
                 return
             }
             guard let self, self.whisperEngine === wk else { return }
             self.whisperLoadTask = nil
             self.whisperLoaded = true
+            self.whisperLoadFailed = false
+            self.whisperRetryCount = 0
+            self.loadedModelName = wk.modelName
+            self.pendingModelId = nil
             ASREngineManager.isWhisperActive = true
-            self.log("WhisperKit ✅ 加载完成")
+            self.log("WhisperKit ✅ 加载完成: \(wk.modelName)")
             self.activateWhisperIfRecording()
         }
     }
@@ -361,16 +437,48 @@ final class ASREngineManager: ObservableObject {
     private func activateWhisperIfRecording() {
         guard isRecording, whisperLoaded, let wk = whisperEngine else { return }
         wk.beginSession(language: currentMeetingMode.asrLanguage, recordingStartMs: recordingStartMs)
-        whisperActive = true
-        // SF 还没定稿的那句先收尾，之后的 final 都交给 Whisper
+        // 先把 SF 正在说的那句收尾——此时 whisperActive 还是 false，
+        // final 能正常落地进 segments 并触发翻译；顺序反了这句会被静默丢掉
         sfEngine?.resetUtterance(emitFinal: true)
         sfEngine?.selfSegmentation = false
+        whisperActive = true
         log("WhisperKit 接管 final（语言: \(currentMeetingMode.asrLanguage.isEmpty ? "自动" : currentMeetingMode.asrLanguage)）")
+    }
+
+    // MARK: - 持续看门狗
+
+    /// 音频还在流进来，但 15s 没有任何识别结果（partial/final 都算），
+    /// 说明 SF 的系统识别服务僵死了——它僵死时既不回调 result 也不回调 error，
+    /// 一次性检查覆盖不了会议中途僵死，只能靠持续心跳发现。
+    private func watchdogCheck() {
+        guard isRecording else { return }
+        let audioFlowing = feedCount != lastWatchdogFeedCount
+        lastWatchdogFeedCount = feedCount
+        let silentFor = Date().timeIntervalSince(lastResultAt)
+        guard audioFlowing, silentFor > 15 else { return }
+        log("看门狗：音频正常但 \(Int(silentFor))s 无识别结果，重建 SF 引擎")
+        rebuildSFEngine()
+    }
+
+    private func rebuildSFEngine() {
+        let old = sfEngine
+        // Whisper 未接管时，先把旧引擎嘴里的半句落地，避免重建丢内容
+        if !whisperActive { old?.resetUtterance(emitFinal: true) }
+        let sf = makeSFEngine(meetingMode: currentMeetingMode)
+        sf.selfSegmentation = !whisperActive
+        sfEngine = sf
+        partialEngine = sf
+        Task {
+            try? await sf.start()
+            await old?.stop()
+        }
+        lastResultAt = Date()
     }
 
     // MARK: - Audio Feed
 
     func feedAudio(buffer: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
+        feedCount += 1   // 看门狗用：判断音频是否还在流进来
         await partialEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
         if whisperActive {
             await whisperEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
@@ -381,6 +489,7 @@ final class ASREngineManager: ObservableObject {
 
     private func handleASRResult(_ result: ASRResult, isPartial: Bool) async {
         guard !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        lastResultAt = Date()   // 看门狗心跳
         let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
 
         if isPartial {
