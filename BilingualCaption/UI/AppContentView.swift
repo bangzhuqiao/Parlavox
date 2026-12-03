@@ -102,11 +102,9 @@ struct SubtitleContentView: View {
             SubtitleScrollView(segments: asrManager.segments)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // 底部状态栏：Whisper 下载/加载进度（不遮字幕，始终可见）
-            if !asrManager.whisperLoaded {
-                WhisperStatusBar()
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
+            // 底部状态栏：三层模型进度（始终可见，不遮字幕）
+            ModelStatusBar()
+                .transition(.move(edge: .bottom).combined(with: .opacity))
         }
         .animation(.easeInOut(duration: 0.3), value: asrManager.whisperLoaded)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -255,6 +253,68 @@ struct NoteSavedToast: View {
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
         .shadow(color: .black.opacity(0.15), radius: 8, y: 3)
         .padding(.horizontal, 20)
+    }
+}
+
+// MARK: - 三层模型底部状态栏
+
+struct ModelStatusBar: View {
+    @EnvironmentObject var asrManager: ASREngineManager
+    @StateObject private var upgrade = ModelAutoUpgrade.shared
+    @StateObject private var monitor = WhisperDownloadMonitor.shared
+
+    private var shouldShow: Bool {
+        !asrManager.whisperLoaded || upgrade.smallState == .downloading
+    }
+
+    var body: some View {
+        if shouldShow {
+            VStack(spacing: 0) {
+                Divider()
+                HStack(spacing: 8) {
+                    if upgrade.smallState == .downloading {
+                        // Small 后台下载中
+                        Image(systemName: "arrow.down.circle.fill").foregroundStyle(.blue).font(.caption)
+                        Text("后台下载 Small 模型\(monitor.isDownloading ? "  \(Int(monitor.downloadProgress * 100))%  \(monitor.downloadedText)" : "")").font(.caption)
+                        Spacer()
+                        if monitor.isDownloading {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.2))
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.blue)
+                                        .frame(width: geo.size.width * monitor.downloadProgress)
+                                        .animation(.linear(duration: 0.5), value: monitor.downloadProgress)
+                                }
+                            }.frame(width: 120, height: 4)
+                            Text(monitor.etaText).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                    } else if !asrManager.whisperLoaded {
+                        // 精确模型编译/加载中
+                        ProgressView().scaleEffect(0.6).frame(width: 14, height: 14)
+                        Text(monitor.isDownloading
+                             ? "下载精确模型  \(Int(monitor.downloadProgress * 100))%  \(monitor.downloadedText)"
+                             : "精确模型编译中（首次约1分钟，仅需一次）").font(.caption)
+                        Spacer()
+                        if monitor.isDownloading {
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.secondary.opacity(0.2))
+                                    RoundedRectangle(cornerRadius: 2).fill(Color.blue)
+                                        .frame(width: geo.size.width * monitor.downloadProgress)
+                                        .animation(.linear(duration: 0.5), value: monitor.downloadProgress)
+                                }
+                            }.frame(width: 120, height: 4)
+                        } else {
+                            Text("目前使用系统识别").font(.caption2).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 5)
+                .background(Color(NSColor.windowBackgroundColor))
+            }
+            .onAppear { monitor.startMonitoring() }
+            .onDisappear { monitor.stopMonitoring() }
+        }
     }
 }
 

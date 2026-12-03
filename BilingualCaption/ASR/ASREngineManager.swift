@@ -98,6 +98,18 @@ final class ASREngineManager: ObservableObject {
         speakerTracker.onSpeakerChanged = { [weak self] name in
             self?.currentSpeaker = name
         }
+        // Small 模型下载完成后热切换（用户无感知）
+        NotificationCenter.default.addObserver(
+            forName: .whisperModelUpgraded, object: nil, queue: .main
+        ) { [weak self] _ in
+            self?.reloadWhisperForCurrentSettings()
+        }
+    }
+
+    /// Small/Large 下载完成后调用：按最新 UserDefaults 重新加载模型并热接管 final。
+    func reloadWhisperForCurrentSettings() {
+        ensureWhisperLoaded()
+        log("模型升级通知：重新加载 \(configuredWhisperModelId)")
     }
 
     // MARK: - Logging
@@ -198,6 +210,19 @@ final class ASREngineManager: ObservableObject {
 
         // WhisperKit：保证按当前设置的模型加载，加载完立刻接管 final
         ensureWhisperLoaded()
+
+        // SF 看门狗：30s 内无任何 segment，说明 SF 已静默死亡，重建引擎
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(nanoseconds: 30_000_000_000)
+            guard let self, self.isRecording, self.segments.isEmpty else { return }
+            self.log("⚠️ 看门狗：30s 无 segment，重建 SF 引擎")
+            await self.partialEngine?.stop()
+            let sf = self.makeSFEngine(meetingMode: self.currentMeetingMode)
+            sf.selfSegmentation = !self.whisperActive
+            self.sfEngine = sf
+            self.partialEngine = sf
+            do { try await sf.start() } catch { self.log("看门狗 SF 重建失败: \(error.localizedDescription)") }
+        }
 
         // 翻译可用性检查（异步，不阻塞录音启动）
         if meetingMode.needsTranslation {

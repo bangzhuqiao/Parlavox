@@ -38,6 +38,8 @@ struct BilingualCaptionApp: App {
                             MeetingDetector.shared.startMonitoring()
                             Task { await StartupDiagnostics.shared.runAll() }
                             Task { await asrManager.preloadWhisper() }
+                            // 后台静默下载 Small 模型（若未下载）
+                            Task { ModelAutoUpgrade.shared.startIfNeeded() }
                         }
                 } else {
                     OnboardingView {

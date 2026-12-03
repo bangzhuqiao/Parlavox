@@ -73,8 +73,30 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     // MARK: - Lifecycle
 
+    /// App Bundle 中内置的 tiny 模型路径（开箱即用，断网可用）
+    static var bundledModelPath: String? {
+        Bundle.main.url(forResource: "openai_whisper-tiny", withExtension: nil, subdirectory: "WhisperModels")?.path
+    }
+
     func start() async throws {
-        // 两步加载：先试镜像，失败再试官方源
+        // 1. 优先加载 Bundle 内置模型（无需下载，~2s 本地加载）
+        if let bundled = Self.bundledModelPath, whisperKit == nil {
+            let config = WhisperKitConfig(
+                modelFolder: bundled,
+                verbose: false,
+                logLevel: .error,
+                prewarm: false,
+                load: true,
+                download: false
+            )
+            whisperKit = try await WhisperKit(config)
+            _ = try? await whisperKit?.transcribe(
+                audioArray: [Float](repeating: 0, count: Int(sampleRate)),
+                decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+            isRunning = true
+            return
+        }
+        // 2. 两步加载网络模型：先试镜像，失败再试官方源
         let official = "https://huggingface.co"
         let preferred = DownloadMirrorManager.shared.selectedURL
         do {

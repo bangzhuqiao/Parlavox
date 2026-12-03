@@ -27,6 +27,13 @@ app: build
 	@# SPM 自动生成的资源包（如 WhisperKit 有附带资源）
 	@find .build/release -maxdepth 1 -name "*.resources" \
 		-exec cp -r {} "$(CONTENTS)/Resources/" \; 2>/dev/null || true
+	@# 内置 Whisper 模型（如存在则打包，tiny 随包 = 断网可用）
+	@if [ -d "BilingualCaption/Resources/WhisperModels" ]; then \
+		echo "→ 打包内置 WhisperModels..."; \
+		mkdir -p "$(CONTENTS)/Resources/WhisperModels"; \
+		cp -R "BilingualCaption/Resources/WhisperModels/." "$(CONTENTS)/Resources/WhisperModels/"; \
+		echo "  ✅ WhisperModels 已打包"; \
+	fi
 	@echo "→ Ad-hoc 签名（含 entitlements）…"
 	@codesign --sign - --force \
 		--entitlements BilingualCaption.entitlements \
