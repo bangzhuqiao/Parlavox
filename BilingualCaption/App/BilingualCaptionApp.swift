@@ -11,7 +11,6 @@ struct BilingualCaptionApp: App {
 
     @StateObject private var asrManager: ASREngineManager
     @StateObject private var captureManager: AudioCaptureManager
-    @StateObject private var sessionStore = SessionStore.shared
     @StateObject private var appState = AppState()
 
     init() {
@@ -28,7 +27,6 @@ struct BilingualCaptionApp: App {
                     AppContentView()
                         .environmentObject(captureManager)
                         .environmentObject(asrManager)
-                        .environmentObject(sessionStore)
                         .onAppear {
                             FloatingSubtitlePanel.shared.configure(asrManager: asrManager)
                             DictationController.shared.setup()

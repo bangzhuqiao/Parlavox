@@ -306,8 +306,15 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         // 英文标点引子：给解码器一段标点丰富的上文做条件，tiny/small 的英文标点
         // 覆盖率会明显改善（Whisper 的输出风格强烈跟随 prompt）
         if lang == "en", let tokenizer = wk.tokenizer {
-            options.promptTokens = tokenizer.encode(
-                text: "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?")
+            // 拼入自定义词典（OpenShift/Kubernetes 等产品名）做词汇偏置——
+            // SF 已用 contextualStrings 受益，Whisper 侧此前没接，专有名词识别率吃亏。
+            // 限前 24 个词：prompt token 预算有限（~224），不能稀释标点引子
+            var primer = "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?"
+            let words = DictionaryManager.shared.allWords
+            if !words.isEmpty {
+                primer += " Today's topics include: " + words.prefix(24).joined(separator: ", ") + "."
+            }
+            options.promptTokens = tokenizer.encode(text: primer)
         }
 
         do {

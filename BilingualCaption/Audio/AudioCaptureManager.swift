@@ -149,7 +149,10 @@ final class AudioCaptureManager: ObservableObject {
         recorder.stopSession()
 
         if let audioPath = recorder.sessionAudioURL()?.path {
-            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "pyannote"
+            // 默认后端必须与 App 入口预热、设置页保持一致（speakerkit）。
+            // 之前这里回退 "pyannote"：用户若从未打开设置页，启动预热的是 SpeakerKit，
+            // 这里却去查 pyannote.isReady=false → 声纹分离静默不跑，说话人永远是启发式标签
+            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "speakerkit"
             if backend == "speakerkit" && SpeakerKitService.shared.isReady {
                 asrManager.expectDiarization(for: audioPath)
                 SpeakerKitService.shared.diarize(audioPath: audioPath)
