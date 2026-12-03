@@ -57,7 +57,9 @@ final class OllamaSettingsManager: ObservableObject {
     private init() {
         endpointURL   = UserDefaults.standard.string(forKey: "ollamaEndpointURL")   ?? "http://localhost:11434"
         apiKey        = UserDefaults.standard.string(forKey: "ollamaApiKey")         ?? ""
-        selectedModel = UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "qwen3.5:9b"
+        // 默认 4B：逐句短翻译不需要 9B 能力，4B 速度快一倍且 16GB 内存友好
+        // 32GB+ 用户可在设置页切换到 9B 获得更高质量
+        selectedModel = UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "qwen3:4b"
         disableThinking = UserDefaults.standard.bool(forKey: "ollamaDisableThinking")
     }
 

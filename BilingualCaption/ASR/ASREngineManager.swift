@@ -75,6 +75,9 @@ final class ASREngineManager: ObservableObject {
     private var sfIgnoreBeforeMs: Int64 = 0
     private var lastSFPartialAt = Date.distantPast
 
+    // Whisper 闲置自动释放：停录 10 分钟后释放模型内存（下次录音按 ensureWhisperLoaded 重载）
+    private var whisperIdleTask: Task<Void, Never>?
+
     private var configuredWhisperModelId: String {
         UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-large-v3_turbo"
     }
@@ -137,6 +140,8 @@ final class ASREngineManager: ObservableObject {
                     // Whisper 刚出 final 之前的旧 partial（还带着已定稿那句）直接丢弃
                     guard result.startMs >= self.sfIgnoreBeforeMs else { return }
                     self.lastSFPartialAt = Date()
+                    // SF 活跃时关闭 Whisper partial（节省 ANE 算力）
+                    self.whisperEngine?.partialsEnabled = false
                     await self.handleASRResult(result, isPartial: true)
                 } else if !self.whisperActive {
                     // SF final 只在 Whisper 未接管时作备用
@@ -160,8 +165,10 @@ final class ASREngineManager: ObservableObject {
                 // 旧实例的回调（模型切换后）直接丢弃
                 guard let self, let engine, self.whisperEngine === engine else { return }
                 if result.isPartial {
-                    // SF 流式预览正常时不用 Whisper partial，两边轮流改同一行会来回跳字
-                    guard Date().timeIntervalSince(self.lastSFPartialAt) > 3 else { return }
+                    // SF 超 3s 无响应：开启 Whisper partial 兜底预览
+                    let sfSilent = Date().timeIntervalSince(self.lastSFPartialAt) > 3
+                    self.whisperEngine?.partialsEnabled = sfSilent
+                    guard sfSilent else { return }
                     await self.handleASRResult(result, isPartial: true)
                 } else {
                     self.log("WK[final]: '\(result.text.prefix(30))'")
@@ -193,6 +200,7 @@ final class ASREngineManager: ObservableObject {
         sfIgnoreBeforeMs = 0
         lastSFPartialAt = .distantPast
         whisperActive = false
+        whisperIdleTask?.cancel()   // 录音开始，取消闲置释放计时器
 
         log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
 
@@ -284,6 +292,18 @@ final class ASREngineManager: ObservableObject {
             log("⚠️ 无段落，不创建笔记（录音太短或麦克风无声）")
         }
         log("录音已停止，WhisperKit 保持热备")
+
+        // 10 分钟无录音：释放 Whisper 实例，回收 ~0.5-2GB 内存
+        // 下次录音时 ensureWhisperLoaded() 重载（本地 small 约 3s）
+        whisperIdleTask?.cancel()
+        whisperIdleTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
+            guard let self, !self.isRecording else { return }
+            self.whisperEngine = nil
+            self.whisperLoaded = false
+            ASREngineManager.isWhisperActive = false
+            self.log("Whisper 闲置 10 分钟，已释放内存（下次录音自动重载）")
+        }
     }
 
     // MARK: - WhisperKit 加载管理

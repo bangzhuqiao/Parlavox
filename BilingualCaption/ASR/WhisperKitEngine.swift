@@ -56,6 +56,9 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     private var minSpeechSamples: Int { Int(sampleRate * 0.15) }
     private var maxBufferSamples: Int { Int(sampleRate * 25) }
 
+    /// SF 健康时 Whisper partial 是无用功（算完即丢弃），由管理器在 SF 超时时开启
+    var partialsEnabled = false
+
     init(
         modelName: String = "openai_whisper-large-v3_turbo",
         language: String = "en",
@@ -236,7 +239,11 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             if silenceSampleCount >= silenceNeeded || audioBuffer.count >= maxBufferSamples {
                 return takeFinalJobLocked()
             }
-            if Date().timeIntervalSince(lastPartialTime) >= 2.0 && audioBuffer.count > Int(sampleRate) {
+            // partial 门控：SF 健康时跳过（SF 出预览，Whisper 专注 final），
+            // 仅当 SF 超 3s 无响应（管理器设 partialsEnabled=true）时才算
+            if partialsEnabled,
+               Date().timeIntervalSince(lastPartialTime) >= 2.0,
+               audioBuffer.count > Int(sampleRate) {
                 isTranscribing = true
                 return Job(samples: audioBuffer, startSample: bufferStartSample,
                            endSample: totalSamplesReceived, isPartial: true,

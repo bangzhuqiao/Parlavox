@@ -90,14 +90,22 @@ struct RecognitionSettingsView: View {
         let displayName: String
         let size: String
         var isBest: Bool = false
+        var memoryNote: String? = nil   // 内存警告（nil = 无需警告）
     }
 
     private let availableModels: [WhisperModel] = [
-        WhisperModel(id: "openai_whisper-small",                              displayName: "Whisper Small",           size: "~220 MB"),
-        WhisperModel(id: "openai_whisper-large-v3-v20240930_turbo_632MB",    displayName: "Whisper Large-v3-turbo（精简）", size: "~632 MB", isBest: true),
-        WhisperModel(id: "openai_whisper-large-v3_turbo",                    displayName: "Whisper Large-v3-turbo（完整）", size: "~954 MB"),
-        WhisperModel(id: "openai_whisper-large-v3-v20240930_626MB",          displayName: "Whisper Large-v3（精简）",  size: "~626 MB"),
-        WhisperModel(id: "openai_whisper-large-v3",                          displayName: "Whisper Large-v3（完整）",  size: "~1.5 GB"),
+        WhisperModel(id: "openai_whisper-small",
+                     displayName: "Whisper Small", size: "~220 MB"),
+        WhisperModel(id: "openai_whisper-large-v3-v20240930_turbo_632MB",
+                     displayName: "Whisper Large-v3-turbo（精简）", size: "~632 MB", isBest: true),
+        WhisperModel(id: "openai_whisper-large-v3_turbo",
+                     displayName: "Whisper Large-v3-turbo（完整）", size: "~954 MB",
+                     memoryNote: "建议 32GB+ 内存（与翻译模型共存约需 8GB）"),
+        WhisperModel(id: "openai_whisper-large-v3-v20240930_626MB",
+                     displayName: "Whisper Large-v3（精简）", size: "~626 MB"),
+        WhisperModel(id: "openai_whisper-large-v3",
+                     displayName: "Whisper Large-v3（完整）", size: "~1.5 GB",
+                     memoryNote: "建议 32GB+ 内存，16GB 机器可能出现内存压力"),
     ]
 
     // WhisperKit 实际下载路径：~/Documents/huggingface/models/argmaxinc/whisperkit-coreml/{modelId}/
@@ -798,7 +806,12 @@ struct WhisperModelRow: View {
                             .foregroundColor(.white)
                     }
                 }
-                Text(model.size).font(.caption2).foregroundColor(.secondary)
+                HStack(spacing: 4) {
+                    Text(model.size).font(.caption2).foregroundColor(.secondary)
+                    if let note = model.memoryNote {
+                        Text("· \(note)").font(.caption2).foregroundStyle(.orange)
+                    }
+                }
                 if let err = rowState.error {
                     Text("⚠️ \(err)").font(.caption2).foregroundColor(.red)
                 } else if rowState.isDownloading {
