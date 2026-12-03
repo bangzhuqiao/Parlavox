@@ -962,54 +962,68 @@ struct MirrorPickerView: View {
 // MARK: - 说话人分离后端选择
 
 struct DiarizationBackendPicker: View {
-    @AppStorage("diarizationBackend") private var backend: String = "pyannote"
+    @AppStorage("diarizationBackend") private var backend: String = "speakerkit"
     @ObservedObject private var pyannote = PyannoteService.shared
     @ObservedObject private var speakerKit = SpeakerKitService.shared
 
+    private struct Backend {
+        let id: String
+        let name: String
+        let detail: String
+        let recommended: Bool
+    }
+    private let backends: [Backend] = [
+        Backend(id: "speakerkit", name: "SpeakerKit（CoreML 原生）",
+                detail: "纯 Swift，运行在 Apple ANE，无需 Python，内存 ~200MB",
+                recommended: true),
+        Backend(id: "pyannote",   name: "pyannote（Python 进程）",
+                detail: "需要系统 Python + pyannote 包，内存 1.5-3GB",
+                recommended: false),
+    ]
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            // 后端选择
-            ForEach(["pyannote", "speakerkit"], id: \.self) { option in
+            ForEach(backends, id: \.id) { b in
+                let isActive = backend == b.id
                 HStack(spacing: 10) {
                     Circle()
-                        .fill(backend == option ? Color.accentColor : Color.secondary.opacity(0.3))
+                        .fill(isActive ? Color.accentColor : Color.secondary.opacity(0.3))
                         .frame(width: 8, height: 8)
+
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
-                            Text(option == "pyannote" ? "pyannote（Python 进程）" : "SpeakerKit（CoreML 原生）")
-                                .fontWeight(backend == option ? .semibold : .regular)
-                            if option == "speakerkit" {
+                            Text(b.name).fontWeight(isActive ? .semibold : .regular)
+                            if b.recommended {
                                 Text("推荐").font(.caption2)
                                     .padding(.horizontal, 5).padding(.vertical, 1)
                                     .background(Capsule().fill(Color.accentColor.opacity(0.15)))
                                     .foregroundColor(.accentColor)
                             }
                         }
-                        Text(option == "pyannote"
-                             ? "需要 Python + pyannote，1.5-3GB 内存，需系统 Python 环境"
-                             : "无需 Python，纯 Swift/CoreML，速度更快，内存更少")
-                            .font(.caption2).foregroundColor(.secondary)
-                        // 状态
-                        HStack(spacing: 4) {
-                            Circle()
-                                .fill(option == "pyannote"
-                                      ? (pyannote.isReady ? Color.green : Color.orange)
-                                      : (speakerKit.isReady ? Color.green : Color.gray))
-                                .frame(width: 5, height: 5)
-                            Text(option == "pyannote" ? pyannote.statusMessage : speakerKit.statusMessage)
-                                .font(.caption2).foregroundColor(.secondary)
+                        Text(b.detail).font(.caption2).foregroundColor(.secondary)
+
+                        // 状态：只在当前激活的后端显示实时状态
+                        if isActive {
+                            HStack(spacing: 4) {
+                                let isReady = b.id == "speakerkit" ? speakerKit.isReady : pyannote.isReady
+                                let msg = b.id == "speakerkit" ? speakerKit.statusMessage : pyannote.statusMessage
+                                Circle().fill(isReady ? Color.green : Color.orange).frame(width: 5, height: 5)
+                                Text(msg).font(.caption2).foregroundColor(.secondary)
+                            }
+                        } else {
+                            Text("未启动（选择后激活）")
+                                .font(.caption2).foregroundColor(Color.secondary.opacity(0.6))
                         }
                     }
                     Spacer()
-                    if backend == option {
+                    if isActive {
                         Image(systemName: "checkmark").foregroundColor(.accentColor).font(.caption)
                     }
                 }
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    backend = option
-                    // 切换时启动对应后端
-                    if option == "speakerkit" {
+                    backend = b.id
+                    if b.id == "speakerkit" {
                         SpeakerKitService.shared.prepare()
                         PyannoteService.shared.stop()
                     } else {
@@ -1017,13 +1031,12 @@ struct DiarizationBackendPicker: View {
                         SpeakerKitService.shared.stop()
                     }
                 }
-                if option == "pyannote" { Divider() }
+                if b.id != backends.last?.id { Divider() }
             }
 
-            // 效果对比提示
             HStack(spacing: 6) {
                 Image(systemName: "info.circle").foregroundStyle(.secondary).font(.caption2)
-                Text("两种引擎均使用 pyannote 算法核心，SpeakerKit 版本运行在 Apple ANE，速度更快、无需 Python 依赖。建议先用 SpeakerKit，如效果不满意再切回 Python 版。")
+                Text("两种引擎均使用 pyannote 算法核心。SpeakerKit 在 Apple ANE 运行，速度快无依赖；pyannote Python 版精度略高但需要额外环境。")
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(.top, 4)

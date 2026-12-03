@@ -40,8 +40,8 @@ struct BilingualCaptionApp: App {
                             Task { await asrManager.preloadWhisper() }
                             // 后台静默下载 Small 模型（若未下载）
                             Task { ModelAutoUpgrade.shared.startIfNeeded() }
-                            // 说话人分离后端初始化
-                            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "pyannote"
+                            // 说话人分离后端初始化（默认 speakerkit，pyannote 需用户明确选择才启动）
+                            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "speakerkit"
                             if backend == "speakerkit" {
                                 SpeakerKitService.shared.prepare()
                             } else {
