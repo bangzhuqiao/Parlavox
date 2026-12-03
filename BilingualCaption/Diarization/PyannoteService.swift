@@ -13,6 +13,17 @@ final class PyannoteService: ObservableObject {
     @Published var isReady = false
     @Published var statusMessage = "未启动"
 
+    // 结构化错误状态，供 UI 显示对应的帮助信息
+    enum SetupState {
+        case notStarted
+        case loading
+        case ready
+        case needsInstall    // pip install pyannote.audio
+        case needsToken      // 需要 HF Token
+        case error(String)
+    }
+    @Published var setupState: SetupState = .notStarted
+
     private var process: Process?
     private var inputPipe: Pipe?
     private var outputPipe: Pipe?
@@ -32,15 +43,20 @@ final class PyannoteService: ObservableObject {
         guard let pythonPath = pythonCandidates.first(where: {
             FileManager.default.fileExists(atPath: $0)
         }) else {
-            statusMessage = "Python 未找到"
+            statusMessage = "Python 未找到（请安装 Python 3）"
+            setupState = .needsInstall
             return
         }
 
         let scriptPath = resolveScriptPath()
         guard FileManager.default.fileExists(atPath: scriptPath) else {
             statusMessage = "pyannote_server.py 未找到: \(scriptPath)"
+            setupState = .error("脚本文件丢失")
             return
         }
+
+        setupState = .loading
+        statusMessage = "pyannote 加载中…"
 
         let proc = Process()
         let inPipe  = Pipe()
@@ -52,7 +68,10 @@ final class PyannoteService: ObservableObject {
         proc.standardInput  = inPipe
         proc.standardOutput = outPipe
         proc.standardError  = errPipe
-        proc.environment    = ProcessInfo.processInfo.environment
+        // 传入镜像配置，支持国内网络
+        var env = ProcessInfo.processInfo.environment
+        env["HF_ENDPOINT"] = DownloadMirrorManager.shared.selectedURL
+        proc.environment    = env
 
         outPipe.fileHandleForReading.readabilityHandler = { [weak self] handle in
             let data = handle.availableData
@@ -118,9 +137,24 @@ final class PyannoteService: ObservableObject {
 
         if let status = json["status"] as? String {
             switch status {
-            case "ready":    isReady = true;  statusMessage = "pyannote ✅ 就绪"
-            case "starting": statusMessage = "pyannote 加载中…（首次需下载模型）"
-            case "error":    statusMessage = "pyannote ❌: \(json["message"] ?? "unknown")"
+            case "ready":
+                isReady = true
+                setupState = .ready
+                statusMessage = "pyannote ✅ 就绪"
+            case "starting":
+                statusMessage = "pyannote 加载中…（首次需下载模型）"
+            case "error":
+                let msg = (json["message"] as? String) ?? "unknown"
+                if msg.hasPrefix("INSTALL_REQUIRED:") {
+                    setupState = .needsInstall
+                    statusMessage = "需要安装 pyannote.audio"
+                } else if msg.hasPrefix("TOKEN_REQUIRED:") {
+                    setupState = .needsToken
+                    statusMessage = "需要 HuggingFace Token"
+                } else {
+                    setupState = .error(msg)
+                    statusMessage = "pyannote ❌: \(msg)"
+                }
             default: break
             }
         } else if let rawSpeakers = json["speakers"] as? [[String: Any]],

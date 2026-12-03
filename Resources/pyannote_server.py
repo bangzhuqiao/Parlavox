@@ -14,20 +14,35 @@ import os
 
 
 def load_pipeline():
+    # 第一步：检查 pyannote.audio 是否安装
     try:
         from pyannote.audio import Pipeline
+    except ModuleNotFoundError:
+        return None, "INSTALL_REQUIRED: pip install pyannote.audio"
+    except ImportError as e:
+        return None, "INSTALL_REQUIRED: " + str(e)
+
+    # 第二步：加载模型（需要 HuggingFace token 或公开模型）
+    try:
         import torch
 
         hf_token = os.environ.get("HF_TOKEN", "")
+        hf_endpoint = os.environ.get("HF_ENDPOINT", "https://huggingface.co")
+
+        # 配置 HuggingFace 端点（支持国内镜像）
+        if hf_endpoint != "https://huggingface.co":
+            os.environ["HF_ENDPOINT"] = hf_endpoint
+
         if hf_token:
             pipeline = Pipeline.from_pretrained(
                 "pyannote/speaker-diarization-community-1",
                 use_auth_token=hf_token,
             )
         else:
+            # 无 token 时尝试加载，需用户已在 HuggingFace 接受模型协议
             pipeline = Pipeline.from_pretrained(
                 "pyannote/speaker-diarization-3.1",
-                use_auth_token=hf_token or None,
+                use_auth_token=None,
             )
 
         if torch.backends.mps.is_available():
@@ -35,7 +50,11 @@ def load_pipeline():
 
         return pipeline, None
     except Exception as e:
-        return None, str(e)
+        err = str(e)
+        # 认证错误：token 未设置或模型需要接受条款
+        if "401" in err or "403" in err or "token" in err.lower() or "unauthorized" in err.lower():
+            return None, "TOKEN_REQUIRED: 需要 HuggingFace Token 并接受模型使用条款"
+        return None, err
 
 
 def diarize(pipeline, audio_path: str, num_speakers=None) -> list:

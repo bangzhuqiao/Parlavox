@@ -1004,11 +1004,15 @@ struct DiarizationBackendPicker: View {
 
                         // 状态：只在当前激活的后端显示实时状态
                         if isActive {
-                            HStack(spacing: 4) {
-                                let isReady = b.id == "speakerkit" ? speakerKit.isReady : pyannote.isReady
-                                let msg = b.id == "speakerkit" ? speakerKit.statusMessage : pyannote.statusMessage
-                                Circle().fill(isReady ? Color.green : Color.orange).frame(width: 5, height: 5)
-                                Text(msg).font(.caption2).foregroundColor(.secondary)
+                            if b.id == "pyannote" {
+                                PyannoteStatusView(service: pyannote)
+                            } else {
+                                HStack(spacing: 4) {
+                                    Circle()
+                                        .fill(speakerKit.isReady ? Color.green : Color.orange)
+                                        .frame(width: 5, height: 5)
+                                    Text(speakerKit.statusMessage).font(.caption2).foregroundColor(.secondary)
+                                }
                             }
                         } else {
                             Text("未启动（选择后激活）")
@@ -1040,6 +1044,76 @@ struct DiarizationBackendPicker: View {
                     .font(.caption2).foregroundStyle(.secondary)
             }
             .padding(.top, 4)
+        }
+    }
+}
+
+// pyannote 状态视图：根据不同错误类型显示对应的操作指引
+struct PyannoteStatusView: View {
+    @ObservedObject var service: PyannoteService
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            switch service.setupState {
+            case .notStarted, .loading:
+                HStack(spacing: 4) {
+                    ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
+                    Text(service.statusMessage).font(.caption2).foregroundColor(.secondary)
+                }
+
+            case .ready:
+                HStack(spacing: 4) {
+                    Circle().fill(Color.green).frame(width: 5, height: 5)
+                    Text("pyannote ✅ 就绪").font(.caption2).foregroundColor(.secondary)
+                }
+
+            case .needsInstall:
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange).font(.caption2)
+                        Text("pyannote.audio 未安装").font(.caption2).foregroundColor(.orange)
+                    }
+                    Text("在终端运行以下命令安装：").font(.caption2).foregroundColor(.secondary)
+                    HStack(spacing: 6) {
+                        Text("pip install pyannote.audio")
+                            .font(.caption2.monospaced())
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(RoundedRectangle(cornerRadius: 4).fill(Color.secondary.opacity(0.1)))
+                        Button {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString("pip install pyannote.audio", forType: .string)
+                        } label: {
+                            Image(systemName: "doc.on.doc").font(.caption2)
+                        }
+                        .buttonStyle(.plain).foregroundStyle(.secondary)
+                        .help("复制安装命令")
+                    }
+                    Text("安装后点击\"重试\"").font(.caption2).foregroundColor(.secondary)
+                    Button("重试") { PyannoteService.shared.stop(); PyannoteService.shared.start() }
+                        .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                }
+
+            case .needsToken:
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 4) {
+                        Image(systemName: "key.fill").foregroundStyle(.orange).font(.caption2)
+                        Text("需要 HuggingFace Token").font(.caption2).foregroundColor(.orange)
+                    }
+                    Text("pyannote 模型需要 HF 账号授权：").font(.caption2).foregroundColor(.secondary)
+                    Text("1. 访问 huggingface.co/pyannote 接受协议").font(.caption2).foregroundColor(.secondary)
+                    Text("2. 在设置页\"下载镜像\"中配置 HF Token").font(.caption2).foregroundColor(.secondary)
+                    Button("重试") { PyannoteService.shared.stop(); PyannoteService.shared.start() }
+                        .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                }
+
+            case .error(let msg):
+                HStack(spacing: 4) {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.red).font(.caption2)
+                    Text(msg).font(.caption2).foregroundColor(.secondary).lineLimit(2)
+                }
+                Button("重试") { PyannoteService.shared.stop(); PyannoteService.shared.start() }
+                    .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+            }
         }
     }
 }
