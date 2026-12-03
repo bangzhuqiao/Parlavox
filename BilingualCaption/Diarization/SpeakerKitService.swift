@@ -25,9 +25,14 @@ final class SpeakerKitService: ObservableObject {
         statusMessage = "SpeakerKit 加载中…"
         loadTask = Task {
             do {
-                let config = PyannoteConfig()
-                config.download = true
-                config.load = false   // lazy load on first diarize call
+                // 使用与 Whisper 相同的镜像配置，解决国内 HuggingFace 超时
+                let mirror = DownloadMirrorManager.shared.selectedURL
+                let config = PyannoteConfig(
+                    download: true,
+                    modelEndpoint: mirror,
+                    load: false   // lazy load on first diarize call
+                )
+                self.statusMessage = "SpeakerKit 下载模型中（镜像: \(mirror.contains("hf-mirror") ? "hf-mirror" : "官方")）…"
                 let sk = try await SpeakerKit(config)
                 self.kit = sk
                 self.isReady = true

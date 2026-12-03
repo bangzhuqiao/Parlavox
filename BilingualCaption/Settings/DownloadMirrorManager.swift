@@ -22,7 +22,7 @@ final class DownloadMirrorManager {
     ]
 
     var selectedURL: String {
-        get { UserDefaults.standard.string(forKey: "hfMirrorURL") ?? "https://huggingface.co" }
+        get { UserDefaults.standard.string(forKey: "hfMirrorURL") ?? "https://hf-mirror.com" }
         set {
             UserDefaults.standard.set(newValue, forKey: "hfMirrorURL")
             apply(newValue)
