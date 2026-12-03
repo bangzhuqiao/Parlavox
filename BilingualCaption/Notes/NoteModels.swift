@@ -14,7 +14,8 @@ struct NoteFolder: Identifiable, Codable, Equatable {
     static let meetingsId  = UUID(uuidString: "00000000-0000-0000-0000-000000000001")!
     static let dictationId = UUID(uuidString: "00000000-0000-0000-0000-000000000002")!
     static let transcribeId = UUID(uuidString: "00000000-0000-0000-0000-000000000003")!
-    static let minutesId   = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!  // 会议纪要（AI总结）
+    static let minutesId   = UUID(uuidString: "00000000-0000-0000-0000-000000000004")!
+    static let trashId     = UUID(uuidString: "00000000-0000-0000-0000-000000000099")!  // 虚拟垃圾箱
 
     static let defaultFolders: [NoteFolder] = [
         NoteFolder(id: meetingsId,   name: "会议录音",   parentId: nil, isDefault: true, defaultKey: "meetings",   createdAt: Date(), sortOrder: 0),
@@ -52,6 +53,8 @@ struct AppNote: Identifiable, Codable, Equatable {
     var durationSeconds: Int
     var languageMode: String
     var sessionPath: String?
+    var isDeleted: Bool = false
+    var deletedAt: Date? = nil
 
     func toMarkdown() -> String {
         let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"

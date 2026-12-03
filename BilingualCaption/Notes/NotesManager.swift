@@ -30,6 +30,10 @@ final class NotesManager: ObservableObject {
         return notes.first { $0.id == id }
     }
 
+    var trashedNotes: [AppNote] {
+        notes.filter { $0.isDeleted }.sorted { ($0.deletedAt ?? $0.date) > ($1.deletedAt ?? $1.date) }
+    }
+
     private init() {
         baseDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("BilingualCaption/notes")
@@ -114,6 +118,31 @@ final class NotesManager: ObservableObject {
     }
 
     func deleteNote(_ note: AppNote) {
+        // 软删除：标记为已删除，不立即删除文件
+        var updated = note
+        updated.isDeleted = true
+        updated.deletedAt = Date()
+        updateNote(updated)
+        if selectedNoteId == note.id { selectedNoteId = nil }
+    }
+
+    func restoreNote(_ note: AppNote) {
+        var updated = note
+        updated.isDeleted = false
+        updated.deletedAt = nil
+        updateNote(updated)
+    }
+
+    func emptyTrash() {
+        for note in trashedNotes {
+            notes.removeAll { $0.id == note.id }
+            let dir = noteDir(for: note.folderId)
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(note.id.uuidString).json"))
+            try? FileManager.default.removeItem(at: dir.appendingPathComponent("\(note.id.uuidString).md"))
+        }
+    }
+
+    func permanentlyDeleteNote(_ note: AppNote) {
         notes.removeAll { $0.id == note.id }
         if selectedNoteId == note.id { selectedNoteId = nil }
         let dir = noteDir(for: note.folderId)
