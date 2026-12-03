@@ -166,6 +166,10 @@ struct RecognitionSettingsView: View {
                         description: "消除泄漏到麦克风中的会议音频。使用耳机时请关闭",
                         isOn: $state.echoCancellation)
                 }
+
+                AppSettingsSection(title: "说话人分离引擎") {
+                    DiarizationBackendPicker()
+                }
             }
             .padding()
         }
@@ -951,6 +955,78 @@ struct MirrorPickerView: View {
                 .contentShape(Rectangle())
                 .onTapGesture { state.selectedURL = mirror.id }
             }
+        }
+    }
+}
+
+// MARK: - 说话人分离后端选择
+
+struct DiarizationBackendPicker: View {
+    @AppStorage("diarizationBackend") private var backend: String = "pyannote"
+    @ObservedObject private var pyannote = PyannoteService.shared
+    @ObservedObject private var speakerKit = SpeakerKitService.shared
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 后端选择
+            ForEach(["pyannote", "speakerkit"], id: \.self) { option in
+                HStack(spacing: 10) {
+                    Circle()
+                        .fill(backend == option ? Color.accentColor : Color.secondary.opacity(0.3))
+                        .frame(width: 8, height: 8)
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: 6) {
+                            Text(option == "pyannote" ? "pyannote（Python 进程）" : "SpeakerKit（CoreML 原生）")
+                                .fontWeight(backend == option ? .semibold : .regular)
+                            if option == "speakerkit" {
+                                Text("推荐").font(.caption2)
+                                    .padding(.horizontal, 5).padding(.vertical, 1)
+                                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                                    .foregroundColor(.accentColor)
+                            }
+                        }
+                        Text(option == "pyannote"
+                             ? "需要 Python + pyannote，1.5-3GB 内存，需系统 Python 环境"
+                             : "无需 Python，纯 Swift/CoreML，速度更快，内存更少")
+                            .font(.caption2).foregroundColor(.secondary)
+                        // 状态
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(option == "pyannote"
+                                      ? (pyannote.isReady ? Color.green : Color.orange)
+                                      : (speakerKit.isReady ? Color.green : Color.gray))
+                                .frame(width: 5, height: 5)
+                            Text(option == "pyannote" ? pyannote.statusMessage : speakerKit.statusMessage)
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
+                    }
+                    Spacer()
+                    if backend == option {
+                        Image(systemName: "checkmark").foregroundColor(.accentColor).font(.caption)
+                    }
+                }
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    backend = option
+                    // 切换时启动对应后端
+                    if option == "speakerkit" {
+                        SpeakerKitService.shared.prepare()
+                        PyannoteService.shared.stop()
+                    } else {
+                        PyannoteService.shared.start()
+                        SpeakerKitService.shared.stop()
+                    }
+                }
+                if option == "pyannote" { Divider() }
+            }
+
+            // 效果对比提示
+            HStack(spacing: 6) {
+                Image(systemName: "info.circle").foregroundStyle(.secondary).font(.caption2)
+                Text("两种引擎均使用 pyannote 算法核心，SpeakerKit 版本运行在 Apple ANE，速度更快、无需 Python 依赖。建议先用 SpeakerKit，如效果不满意再切回 Python 版。")
+                    .font(.caption2).foregroundStyle(.secondary)
+            }
+            .padding(.top, 4)
         }
     }
 }

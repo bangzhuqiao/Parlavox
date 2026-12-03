@@ -243,16 +243,18 @@ final class ASREngineManager: ObservableObject {
             log("中文会议：翻译已关闭")
         }
 
-        // pyannote 回调（路径校验守护旧会话污染）
-        PyannoteService.shared.onDiarizationResult = { [weak self] audioPath, speakers in
+        // 两个后端共用同一个回调模板（路径校验防旧会话污染）
+        let diarizationHandler: (String, [SpeakerTurn]) -> Void = { [weak self] audioPath, speakers in
             Task { @MainActor in
                 guard let self, self.expectedDiarizationPath == audioPath else {
-                    self?.log("pyannote 结果路径不匹配，已丢弃（旧会话结果）")
+                    self?.log("diarization 结果路径不匹配，已丢弃（旧会话结果）")
                     return
                 }
                 self.applyDiarizationResult(speakers)
             }
         }
+        PyannoteService.shared.onDiarizationResult = diarizationHandler
+        SpeakerKitService.shared.onDiarizationResult = diarizationHandler
     }
 
     func stop() async {

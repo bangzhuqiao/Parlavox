@@ -12,6 +12,7 @@ let package = Package(
             name: "BilingualCaption",
             dependencies: [
                 .product(name: "WhisperKit", package: "WhisperKit"),
+                .product(name: "SpeakerKit", package: "WhisperKit"),
             ],
             path: "BilingualCaption",
             exclude: [

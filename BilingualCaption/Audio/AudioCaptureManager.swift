@@ -148,10 +148,15 @@ final class AudioCaptureManager: ObservableObject {
         await asrManager.stop()
         recorder.stopSession()
 
-        if PyannoteService.shared.isReady,
-           let audioPath = recorder.sessionAudioURL()?.path {
-            asrManager.expectDiarization(for: audioPath)
-            PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: nil)
+        if let audioPath = recorder.sessionAudioURL()?.path {
+            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "pyannote"
+            if backend == "speakerkit" && SpeakerKitService.shared.isReady {
+                asrManager.expectDiarization(for: audioPath)
+                SpeakerKitService.shared.diarize(audioPath: audioPath)
+            } else if PyannoteService.shared.isReady {
+                asrManager.expectDiarization(for: audioPath)
+                PyannoteService.shared.diarize(audioPath: audioPath, numSpeakers: nil)
+            }
         }
     }
 }
