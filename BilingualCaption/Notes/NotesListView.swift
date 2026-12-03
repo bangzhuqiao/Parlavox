@@ -436,6 +436,7 @@ final class NoteEditorState: ObservableObject {
     @Published var isDirty = false
     @Published var activeTab = Tab.transcript   // 默认显示转写记录
     @Published var copied = false
+    @Published var showOverwriteConfirm = false   // 按发言人整理-覆盖确认
 }
 
 struct NoteEditorView: View {
@@ -527,7 +528,28 @@ struct NoteEditorView: View {
                         Button(folder.name) { manager.moveNote(note, to: folder.id) }
                     }
                 } label: { Label("移动到", systemImage: "folder") }
+
+                // 按发言人整理：连续同一说话人的转写段合并成整段（一人一段）。
+                // 用笔记里已有的说话人标签——声纹回填后整理即为真实分人版本。
+                Menu {
+                    Button("生成新笔记（保留原件）") {
+                        manager.organizeBySpeaker(note, overwrite: false)
+                    }
+                    Button("覆盖当前笔记…") { s.showOverwriteConfirm = true }
+                } label: {
+                    Label("按发言人整理", systemImage: "person.2.square.stack")
+                }
+                .disabled(note.segments.isEmpty)
+                .help("把连续同一说话人的内容合并成整段；声纹回填后效果最佳")
             }
+        }
+        .alert("覆盖当前笔记？", isPresented: $s.showOverwriteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("覆盖", role: .destructive) {
+                manager.organizeBySpeaker(note, overwrite: true)
+            }
+        } message: {
+            Text("转写内容将被按发言人合并后的版本替换，此操作不可撤销。标题与笔记正文保留。")
         }
         .onAppear {
             s.title = note.title

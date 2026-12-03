@@ -7,16 +7,21 @@ final class SubtitleScrollViewState: ObservableObject {
 
 struct SubtitleScrollView: View {
     let segments: [TranscriptSegment]
+    /// 声纹是否已回填（会后 true）：未回填时说话人标签来自停顿启发式，行头标注"待校准"
+    var calibrated: Bool = false
     @StateObject private var scrollState = SubtitleScrollViewState()
+
+    /// 显示层派生：连续同说话人的段合并成讲话块（一人一段，换人才起新行）
+    private var blocks: [SpeechBlock] { segments.groupedBySpeaker() }
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 12) {
-                        ForEach(segments) { seg in
-                            SubtitleSegmentRow(segment: seg)
-                                .id(seg.id)
+                        ForEach(blocks) { block in
+                            SpeechBlockRow(block: block, calibrated: calibrated)
+                                .id(block.id)
                                 .transition(.asymmetric(
                                     insertion: .move(edge: .bottom).combined(with: .opacity),
                                     removal: .opacity
@@ -74,14 +79,12 @@ struct SubtitleScrollView: View {
     }
 }
 
-struct SubtitleSegmentRow: View {
-    let segment: TranscriptSegment
-    private let isPartial: Bool
-
-    init(segment: TranscriptSegment) {
-        self.segment = segment
-        isPartial = segment.type == .partial
-    }
+/// 讲话块行：一个人的连续发言渲染为一个段落块（头部：说话人 + 起始时间 + 状态徽标）。
+/// partial 在块尾生长时只通过"识别中…"徽标和浅底色提示，正文不整段斜体——
+/// 块内已转正的句子不该被尾部预览带成斜体。
+struct SpeechBlockRow: View {
+    let block: SpeechBlock
+    var calibrated: Bool = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -89,13 +92,22 @@ struct SubtitleSegmentRow: View {
                 Circle()
                     .fill(channelColor)
                     .frame(width: 8, height: 8)
-                Text(segment.displaySpeaker)
+                Text(block.speaker)
                     .font(.caption.bold())
                     .foregroundColor(channelColor)
-                Text(segment.displayTimestamp)
+                // 实时标签来自停顿启发式而非声纹，如实标注；会后声纹回填后消失
+                if !calibrated, block.speaker.hasPrefix("Speaker") {
+                    Text("待校准")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Color.secondary.opacity(0.12), in: Capsule())
+                }
+                Text(block.displayTimestamp)
                     .font(.caption2)
                     .foregroundColor(.secondary)
-                if isPartial {
+                if block.isPartial {
                     Text("识别中…")
                         .font(.caption2)
                         .foregroundColor(.secondary)
@@ -104,17 +116,14 @@ struct SubtitleSegmentRow: View {
                 Spacer()
             }
 
-            Text(segment.originalText)
+            Text(block.originalText)
                 .font(.body)
-                .italic(isPartial)
-                .foregroundColor(isPartial ? .secondary : .primary)
-                .animation(.easeInOut(duration: 0.15), value: segment.originalText)
+                .animation(.easeInOut(duration: 0.15), value: block.originalText)
 
-            if let translated = segment.translatedText, !translated.isEmpty {
+            if let translated = block.translatedText, !translated.isEmpty {
                 Text(translated)
                     .font(.body)
-                    .foregroundColor(isPartial ? .secondary.opacity(0.7) : .secondary)
-                    .italic(isPartial)
+                    .foregroundColor(.secondary)
                     .animation(.easeInOut(duration: 0.15), value: translated)
             }
         }
@@ -122,15 +131,15 @@ struct SubtitleSegmentRow: View {
         .padding(.horizontal, 10)
         .background(
             RoundedRectangle(cornerRadius: 8)
-                .fill(isPartial ? Color.secondary.opacity(0.05) : Color.secondary.opacity(0.1))
+                .fill(block.isPartial ? Color.secondary.opacity(0.05) : Color.secondary.opacity(0.1))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 8)
-                .stroke(channelColor.opacity(isPartial ? 0.1 : 0.2), lineWidth: 1)
+                .stroke(channelColor.opacity(block.isPartial ? 0.1 : 0.2), lineWidth: 1)
         )
     }
 
     private var channelColor: Color {
-        segment.channel == .local ? .blue : .green
+        block.channel == .local ? .blue : .green
     }
 }

@@ -32,6 +32,9 @@ struct SidebarView: View {
                             Spacer()
                             Button("换人") { asrManager.nextSpeaker() }
                                 .buttonStyle(.bordered).controlSize(.mini)
+                                // Q&A 环节手动换人是最准的实时信号：⌘↩ 立刻开新讲话块
+                                .keyboardShortcut(.return, modifiers: .command)
+                                .help("下一位发言人（⌘↩）——讲话块从这里起新行")
                         }
                     }
                     Text("\(asrManager.segments.filter { $0.type == .final }.count) 条字幕")

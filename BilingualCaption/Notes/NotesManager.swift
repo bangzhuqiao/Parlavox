@@ -127,6 +127,35 @@ final class NotesManager: ObservableObject {
         saveNote(note)
     }
 
+    // MARK: - 按发言人整理
+
+    /// 把连续同一说话人的转写段合并成整段（一人一段），生成新笔记或覆盖当前笔记。
+    /// - overwrite=false：生成「原标题（按发言人整理）」新笔记并选中，原件保留；
+    /// - overwrite=true：直接替换当前笔记的转写内容（标题、正文、元数据保留）。
+    /// 合并用的是笔记里已有的说话人标签：声纹已回填则按真实说话人整理。
+    @discardableResult
+    func organizeBySpeaker(_ note: AppNote, overwrite: Bool) -> AppNote {
+        let merged = note.segments.mergedBySpeaker()
+        if overwrite {
+            var target = note
+            target.segments = merged
+            updateNote(target)
+            return target
+        }
+        let target = AppNote(
+            id: UUID(), title: "\(note.title)（按发言人整理）", date: note.date,
+            folderId: note.folderId,
+            segments: merged, aiSummary: note.aiSummary, tags: note.tags,
+            durationSeconds: note.durationSeconds,
+            languageMode: note.languageMode, sessionPath: note.sessionPath
+        )
+        saveNote(target)
+        notes.insert(target, at: 0)
+        selectedFolderId = target.folderId
+        selectedNoteId = target.id
+        return target
+    }
+
     func deleteNote(_ note: AppNote) {
         // 软删除：标记为已删除，不立即删除文件
         var updated = note

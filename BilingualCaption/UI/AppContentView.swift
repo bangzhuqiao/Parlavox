@@ -99,7 +99,7 @@ struct SubtitleContentView: View {
         VStack(spacing: 0) {
             RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
 
-            SubtitleScrollView(segments: asrManager.segments)
+            SubtitleScrollView(segments: asrManager.segments, calibrated: asrManager.speakerCalibrated)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 // 笔记保存成功的轻提示：录音→笔记的闭环反馈
                 .overlay(alignment: .bottom) {
