@@ -281,6 +281,8 @@ struct NotePickerPanel: View {
 struct NotePickerRow: View {
     let note: AppNote
     @ObservedObject var state: AISummaryState
+    // 内联重命名状态
+    @ObservedObject private var renameState = RenameState()
 
     var isGenerating: Bool { state.generatingId == note.id }
     var hasResult: Bool { state.generatedResults[note.id] != nil }
@@ -289,7 +291,21 @@ struct NotePickerRow: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(note.title).font(.subheadline).lineLimit(1)
+            // 标题：编辑模式用 TextField，否则用 Text
+            if renameState.isEditing {
+                TextField("", text: $renameState.text)
+                    .font(.subheadline)
+                    .textFieldStyle(.plain)
+                    .onSubmit { commitRename() }
+                    .onExitCommand { renameState.isEditing = false }
+            } else {
+                Text(note.title)
+                    .font(.subheadline)
+                    .lineLimit(1)
+                    // 双击直接开始编辑
+                    .onTapGesture(count: 2) { startRename() }
+            }
+
             HStack(spacing: 4) {
                 Text(note.date, style: .date).font(.caption2).foregroundColor(.secondary)
                 if note.durationSeconds > 0 {
@@ -310,7 +326,36 @@ struct NotePickerRow: View {
             }
         }
         .padding(.vertical, 2)
+        // 右键菜单
+        .contextMenu {
+            Button("重命名") { startRename() }
+            Divider()
+            Button("复制标题") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(note.title, forType: .string)
+            }
+        }
     }
+
+    private func startRename() {
+        renameState.text = note.title
+        renameState.isEditing = true
+    }
+
+    private func commitRename() {
+        let newTitle = renameState.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        renameState.isEditing = false
+        guard !newTitle.isEmpty, newTitle != note.title else { return }
+        var updated = note
+        updated.title = newTitle
+        NotesManager.shared.updateNote(updated)
+    }
+}
+
+// 独立 ObservableObject 存重命名状态，避免 @State macro plugin 问题
+private final class RenameState: ObservableObject {
+    @Published var isEditing = false
+    @Published var text = ""
 }
 
 // MARK: - 总结面板（右侧）
