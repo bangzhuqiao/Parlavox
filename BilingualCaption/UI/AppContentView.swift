@@ -34,7 +34,8 @@ struct AppContentView: View {
                         // 笔记由 stop() 自动创建，这里只提供导出和清空
                         // 不再有"保存笔记"按钮，防止一场会议创建多篇笔记
                         ExportMenuButton(segments: asrManager.segments)
-                        Button(action: { asrManager.segments.removeAll() }) {
+                        // 清空需确认：笔记虽已自动保存，但当前视图内容是用户的上下文，误点即丢
+                        Button(action: { floatingState.showClearConfirm = true }) {
                             Label("清空", systemImage: "trash")
                         }
                     }
@@ -48,43 +49,22 @@ struct AppContentView: View {
         .frame(minWidth: 800, minHeight: 500)
         .overlay(alignment: .top) { DiagnosticsBannerView() }
         .overlay(alignment: .bottom) {
-            if floatingState.showNoteSavedToast {
-                NoteSavedToast { navState.selected = .notes }
+            // 事件驱动：noteSavedToast 在笔记真正落盘后由 ASREngineManager 设置，
+            // 废弃旧的"数笔记数量 + sleep(1.5s)"轮询——stop() 的 flush 最长 10s，
+            // 轮询经常数不到，toast 时有时无
+            if let title = asrManager.noteSavedToast {
+                NoteSavedToast(title: title) { navState.selected = .notes }
                     .padding(.bottom, 20)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .animation(.spring(duration: 0.3), value: floatingState.showNoteSavedToast)
+        .animation(.spring(duration: 0.3), value: asrManager.noteSavedToast)
         .onAppear { Task { await StartupDiagnostics.shared.runAll() } }
-        .onChange(of: captureManager.isRecording) { _, isRecording in
-            // 停止录音后等 ASR 建完笔记再显示 Toast
-            // 记录停止前的笔记数量，只有新增了才弹出
-            if !isRecording {
-                let countBefore = NotesManager.shared.notes.count
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    if NotesManager.shared.notes.count > countBefore {
-                        floatingState.showNoteSavedToast = true
-                        try? await Task.sleep(nanoseconds: 4_000_000_000)
-                        floatingState.showNoteSavedToast = false
-                    }
-                }
-            }
-        }
-    }
-
-    private func saveNote() {
-        let segs = asrManager.segments.filter { $0.type == .final && !$0.originalText.isEmpty }
-        guard !segs.isEmpty, !floatingState.isSaving else { return }
-        floatingState.isSaving = true
-        NotesManager.shared.createNoteFromRecording(
-            segments: segs,
-            durationSeconds: Int(captureManager.recordingDuration),
-            languageMode: asrManager.currentMeetingMode.displayName
-        )
-        Task {
-            try? await Task.sleep(nanoseconds: 1_000_000_000)
-            floatingState.isSaving = false
+        .confirmationDialog("清空当前字幕？", isPresented: $floatingState.showClearConfirm) {
+            Button("清空", role: .destructive) { asrManager.segments.removeAll() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("笔记已自动保存到「会议录音」文件夹，清空只影响当前视图。")
         }
     }
 }
@@ -99,28 +79,16 @@ struct SubtitleContentView: View {
         VStack(spacing: 0) {
             RecordingControlBar(captureManager: captureManager, asrManager: asrManager)
 
-            SubtitleScrollView(segments: asrManager.segments, calibrated: asrManager.speakerCalibrated)
+            SubtitleScrollView(segments: asrManager.segments,
+                               calibrated: asrManager.speakerCalibrated,
+                               isRecording: captureManager.isRecording)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                // 笔记保存成功的轻提示：录音→笔记的闭环反馈
-                .overlay(alignment: .bottom) {
-                    if let title = asrManager.noteSavedToast {
-                        Label("笔记已保存：\(title)", systemImage: "checkmark.circle.fill")
-                            .font(.caption)
-                            .foregroundColor(.green)
-                            .padding(.horizontal, 14).padding(.vertical, 8)
-                            .background(.ultraThinMaterial, in: Capsule())
-                            .shadow(color: .black.opacity(0.08), radius: 4, y: 2)
-                            .padding(.bottom, 12)
-                            .transition(.move(edge: .bottom).combined(with: .opacity))
-                    }
-                }
 
             // 底部状态栏：语音/翻译模型选择器（始终可见，不遮字幕）
             ModelStatusBar()
                 .environmentObject(asrManager)
         }
         .animation(.easeInOut(duration: 0.3), value: asrManager.whisperLoaded)
-        .animation(.easeInOut(duration: 0.25), value: asrManager.noteSavedToast)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 }
@@ -241,12 +209,12 @@ final class FloatingPanelState: ObservableObject {
             else { FloatingSubtitlePanel.shared.hide() }
         }
     }
-    @Published var isSaving = false
-    @Published var showNoteSavedToast = false
+    @Published var showClearConfirm = false   // 清空字幕确认
 }
 
 // MARK: - 笔记保存成功 Toast
 struct NoteSavedToast: View {
+    let title: String
     let onViewTapped: () -> Void
 
     var body: some View {
@@ -256,7 +224,7 @@ struct NoteSavedToast: View {
                 .font(.body)
             VStack(alignment: .leading, spacing: 1) {
                 Text("笔记已保存").font(.subheadline.bold())
-                Text("自动保存到会议录音文件夹").font(.caption).foregroundStyle(.secondary)
+                Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             Button("查看") { onViewTapped() }

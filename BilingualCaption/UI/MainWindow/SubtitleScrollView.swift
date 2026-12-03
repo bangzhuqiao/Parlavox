@@ -9,6 +9,8 @@ struct SubtitleScrollView: View {
     let segments: [TranscriptSegment]
     /// 声纹是否已回填（会后 true）：未回填时说话人标签来自停顿启发式，行头标注"待校准"
     var calibrated: Bool = false
+    /// 空状态文案据此区分：录音中="正在聆听"，空闲=引导开始
+    var isRecording: Bool = false
     @StateObject private var scrollState = SubtitleScrollViewState()
 
     /// 显示层派生：连续同说话人的段合并成讲话块（一人一段，换人才起新行）
@@ -16,6 +18,21 @@ struct SubtitleScrollView: View {
 
     var body: some View {
         ZStack(alignment: .bottomTrailing) {
+            if blocks.isEmpty {
+                // 空状态：白屏会让用户怀疑"是不是没跑起来"，给明确的状态与下一步指引
+                VStack(spacing: 10) {
+                    Image(systemName: isRecording ? "waveform" : "text.bubble")
+                        .font(.system(size: 32))
+                        .foregroundStyle(.tertiary)
+                    Text(isRecording ? "正在聆听…" : "还没有字幕")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                    Text(isRecording ? "说话后字幕会实时出现在这里" : "在上方选择会议类型开始录制")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
             ScrollViewReader { proxy in
                 ScrollView(.vertical, showsIndicators: true) {
                     LazyVStack(alignment: .leading, spacing: 12) {
