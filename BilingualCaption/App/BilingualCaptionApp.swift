@@ -32,13 +32,11 @@ struct BilingualCaptionApp: App {
                         .onAppear {
                             FloatingSubtitlePanel.shared.configure(asrManager: asrManager)
                             DictationController.shared.setup()
-                            let opts = [kAXTrustedCheckOptionPrompt.takeRetainedValue() as String: true] as CFDictionary
-                            AXIsProcessTrustedWithOptions(opts)
-                            MeetingDetector.shared.captureManager = captureManager
-                            MeetingDetector.shared.startMonitoring()
+                            // 不再要求 Accessibility 权限——仅需麦克风和语音识别，不需要监控其他 App
+                            // MeetingDetector（Zoom/Teams 自动录制）默认关闭，用户可在设置页手动开启
                             Task { await StartupDiagnostics.shared.runAll() }
                             Task { await asrManager.preloadWhisper() }
-                            // 后台静默下载 Small 模型（若未下载）
+                            // 后台静默下载 Small 模型（若未下载），仅在 tiny 已就绪后才启动
                             Task { ModelAutoUpgrade.shared.startIfNeeded() }
                             // 检测崩溃后遗留的 checkpoint，提示用户恢复
                             if let recovery = RecordingCheckpoint.shared.pendingRecovery {

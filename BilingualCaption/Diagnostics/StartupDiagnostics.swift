@@ -34,41 +34,28 @@ final class StartupDiagnostics: ObservableObject {
     private init() {}
 
     func runAll() async {
+        // 只检查两项核心权限：麦克风 + 语音识别
+        // Ollama/Whisper 状态由底部状态栏实时显示，不在启动横幅里重复
         checks = [
-            DiagnosticCheck(name: "麦克风权限",    detail: "录制语音",              status: .checking),
-            DiagnosticCheck(name: "语音识别权限",  detail: "SFSpeechRecognizer",   status: .checking),
-            DiagnosticCheck(name: "Ollama 翻译",  detail: "http://localhost:11434", status: .checking,
-                            actionLabel: "复制命令",
-                            action: {
-                                NSPasteboard.general.clearContents()
-                                NSPasteboard.general.setString("ollama serve", forType: .string)
-                            }),
-            DiagnosticCheck(name: "Whisper 模型", detail: "高精度识别",             status: .checking),
+            DiagnosticCheck(name: "麦克风权限",   detail: "检查中…", status: .checking),
+            DiagnosticCheck(name: "语音识别权限", detail: "检查中…", status: .checking),
         ]
 
         // 1. Microphone
-        updateCheck(0, status: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized ? .ok : .error,
-                    detail: AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
-                        ? "已授权" : "未授权 → 请在系统设置 › 隐私 › 麦克风中授权")
+        let micOK = AVCaptureDevice.authorizationStatus(for: .audio) == .authorized
+        updateCheck(0,
+            status: micOK ? .ok : .error,
+            detail: micOK ? "已授权 ✅" : "未授权 → 系统设置 › 隐私与安全性 › 麦克风")
 
         // 2. Speech recognition
-        updateCheck(1, status: SFSpeechRecognizer.authorizationStatus() == .authorized ? .ok : .error,
-                    detail: SFSpeechRecognizer.authorizationStatus() == .authorized
-                        ? "已授权" : "未授权 → 请允许语音识别权限")
+        let speechOK = SFSpeechRecognizer.authorizationStatus() == .authorized
+        updateCheck(1,
+            status: speechOK ? .ok : .error,
+            detail: speechOK ? "已授权 ✅" : "未授权 → 系统设置 › 隐私与安全性 › 语音识别")
 
-        // 3. Ollama
-        let ollamaOK = await checkOllama()
-        updateCheck(2, status: ollamaOK ? .ok : .warning,
-                    detail: ollamaOK
-                        ? "qwen3.5:9b 可用 ✅"
-                        : "未运行 → 翻译和AI总结不可用。点「复制命令」后在终端粘贴执行")
-
-        // 4. Whisper (always warning until loaded; ASREngineManager sets whisperLoaded when done)
-        updateCheck(3, status: .warning,
-                    detail: "后台下载中（首次约 3-5 分钟，1.5 GB）。加载完成前中文识别质量受限")
-
-        allReady  = checks.filter { $0.status == .error   }.isEmpty
-        showBanner = checks.filter { $0.status != .ok }.count > 0
+        allReady   = checks.allSatisfy { $0.status == .ok }
+        // 只有权限报错时才显示横幅（不再因 Ollama/Whisper 未就绪而弹出）
+        showBanner = checks.contains { $0.status == .error }
     }
 
     func markWhisperReady() {

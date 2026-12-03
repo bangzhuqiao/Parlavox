@@ -369,18 +369,26 @@ struct ModelStatusBar: View {
     @ViewBuilder
     private var whisperStatusContent: some View {
         if let pending = asrManager.pendingModelId {
-            // 切换中：明确告诉用户目标模型还没就位，不假装已切换
+            // 主动切换中：告知用户目标模型还没就位
             ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
             Text("切换到 \(whisperDisplayName(pending)) 中…").font(.caption2).foregroundStyle(.secondary)
-        } else if asrManager.whisperLoaded, let loaded = asrManager.loadedModelName {
-            Text(whisperDisplayName(loaded)).font(.caption2)
+        } else if asrManager.whisperLoaded {
+            // 已加载：显示实际模型名（loadedModelName 有值用真名，否则用配置值兜底）
+            let name = asrManager.loadedModelName ?? UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-tiny"
+            Text(whisperDisplayName(name)).font(.caption2)
+            // Small 后台静默下载：显示为小括号附注，不抢主显示区
+            if monitor.isDownloading {
+                Text("(升级 \(Int(monitor.downloadProgress * 100))%)").font(.caption2).foregroundStyle(.tertiary)
+            }
             Image(systemName: "chevron.down").font(.system(size: 8)).foregroundStyle(.secondary)
         } else if monitor.isDownloading {
+            // 首次下载（tiny 还未加载）：显示进度
             Text("下载 \(Int(monitor.downloadProgress * 100))%").font(.caption2).foregroundStyle(.secondary)
             ProgressView(value: monitor.downloadProgress).frame(width: 50).scaleEffect(y: 0.6)
         } else {
+            // 编译/加载中（CoreML 专门化）
             ProgressView().scaleEffect(0.5).frame(width: 10, height: 10)
-            Text("编译中…").font(.caption2).foregroundStyle(.secondary)
+            Text("首次编译…").font(.caption2).foregroundStyle(.secondary)
         }
     }
 
