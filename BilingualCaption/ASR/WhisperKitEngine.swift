@@ -83,14 +83,23 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
 
     // MARK: - Lifecycle
 
+    /// 内置模型 id——必须与 ModelAutoUpgrade.bundledModelId 保持一致
+    static let bundledModelId = "openai_whisper-tiny"
+
     /// App Bundle 中内置的 tiny 模型路径（开箱即用，断网可用）
     static var bundledModelPath: String? {
-        Bundle.main.url(forResource: "openai_whisper-tiny", withExtension: nil, subdirectory: "WhisperModels")?.path
+        Bundle.main.url(forResource: bundledModelId, withExtension: nil, subdirectory: "WhisperModels")?.path
     }
 
+    /// 实际加载成功的模型 id（状态栏真态用）：内置分支=tiny，网络分支=modelName。
+    /// 不能用 engine.modelName 代替——那只是"配置想要的名字"，不等于真在跑的模型
+    private(set) var actuallyLoadedModelId: String?
+
     func start() async throws {
-        // 1. 优先加载 Bundle 内置模型（无需下载，~2s 本地加载）
-        if let bundled = Self.bundledModelPath, whisperKit == nil {
+        // 1. 仅当目标模型就是内置 tiny 时才走 Bundle 加载（无需下载，~2s 本地加载）。
+        //    之前这里不判 modelName：用户选了 small/turbo 也会被劫持成 tiny，
+        //    状态栏却显示 small——"不确定是不是真在用当前模型"的根因
+        if modelName == Self.bundledModelId, let bundled = Self.bundledModelPath, whisperKit == nil {
             let config = WhisperKitConfig(
                 modelFolder: bundled,
                 verbose: false,
@@ -103,6 +112,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             _ = try? await whisperKit?.transcribe(
                 audioArray: [Float](repeating: 0, count: Int(sampleRate)),
                 decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+            actuallyLoadedModelId = Self.bundledModelId
             isRunning = true
             return
         }
@@ -121,6 +131,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         _ = try? await whisperKit?.transcribe(
             audioArray: [Float](repeating: 0, count: Int(sampleRate)),
             decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+        actuallyLoadedModelId = modelName
         isRunning = true
     }
 

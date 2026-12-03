@@ -13,6 +13,14 @@ final class TranslationCoordinator {
     var onLog: (@MainActor (String) -> Void)?
     private var lastFailLogAt = Date.distantPast
 
+    // MARK: - Partial 实时翻译状态
+
+    /// 单飞：上一个 partial 翻译没回来之前不发新的（16GB 机器 qwen 与 ASR 并发，必须保守）
+    private var partialInFlight = false
+    private var lastPartialAt = Date.distantPast
+    /// 代次计数：final 派发或新 partial 派发都会使在途旧 partial 结果失效，防止旧译文覆盖新内容
+    private var partialGen = 0
+
     // MARK: - Lifecycle
 
     /// 真实探测：发一条极短测试翻译，通过才算可用。
@@ -72,6 +80,7 @@ final class TranslationCoordinator {
         onUpdate: @escaping @MainActor (UUID, String?, String?) -> Void
     ) {
         guard shouldDispatch, !text.isEmpty else { return }
+        partialGen += 1   // final 派发使在途 partial 译文失效，防止迟到的旧译文覆盖 final
 
         let direction = translationDirection(text: text, detectedLang: detectedLang)
         let doCleanup = UserDefaults.standard.bool(forKey: "textCleanup")
@@ -100,6 +109,35 @@ final class TranslationCoordinator {
         guard Date().timeIntervalSince(lastFailLogAt) > 30 else { return }
         lastFailLogAt = Date()
         onLog?("翻译失败（可能是模型被卸载或服务中断）→ 点底部状态栏的翻译模型重新选择以重探")
+    }
+
+    /// partial 实时翻译：英文会议不用等整句定稿就有中文字幕（之前翻译只挂 final，SF 预览逐字
+    /// 刷新但中文要等 final + qwen 推理 2-5s，体感就是"一直没有实时中文字幕"）。
+    /// 三重保护：≥2s 节流、单飞、代次失效；失败静默（final 路径已有失败上报，partial 不刷日志）。
+    func dispatchPartial(
+        text: String,
+        detectedLang: String?,
+        segmentId: UUID,
+        onUpdate: @escaping @MainActor (UUID, String) -> Void
+    ) {
+        guard isEnabled, !partialInFlight else { return }
+        let now = Date()
+        guard now.timeIntervalSince(lastPartialAt) >= 2.0 else { return }
+        guard text.count >= 16 else { return }   // 太短翻了没意义，还白占算力
+        partialInFlight = true
+        lastPartialAt = now
+        partialGen += 1
+        let gen = partialGen
+        let direction = translationDirection(text: text, detectedLang: detectedLang)
+        Task {
+            let translated = await self.engine.translate(text, direction: direction)
+            await MainActor.run {
+                self.partialInFlight = false
+                // 代次已变（来了新 partial 或该句已 final）→ 结果是旧的，丢弃
+                guard gen == self.partialGen, let translated, !translated.isEmpty else { return }
+                onUpdate(segmentId, translated)
+            }
+        }
     }
 
     // MARK: - Direction

@@ -426,10 +426,11 @@ final class ASREngineManager: ObservableObject {
             self.whisperLoaded = true
             self.whisperLoadFailed = false
             self.whisperRetryCount = 0
-            self.loadedModelName = wk.modelName
+            // 状态栏真态：显示实际加载成功的模型 id，不是配置想要的名字
+            self.loadedModelName = wk.actuallyLoadedModelId ?? wk.modelName
             self.pendingModelId = nil
             ASREngineManager.isWhisperActive = true
-            self.log("WhisperKit ✅ 加载完成: \(wk.modelName)")
+            self.log("WhisperKit ✅ 加载完成: \(self.loadedModelName ?? wk.modelName)")
             self.activateWhisperIfRecording()
         }
     }
@@ -502,6 +503,22 @@ final class ASREngineManager: ObservableObject {
                 speakerTracker.commitAbandonedPartial(endMs: segments[idx].absoluteEndMs)
             }
             speakerTracker.handlePartial(result: result, in: &segments)
+            // 实时译文：partial 也送翻译（协调器内节流+单飞+代次失效），
+            // 英文会议不再等整句定稿 + qwen 推理完才出中文——之前"没有实时中文字幕"的结构性根因
+            if currentMeetingMode.needsTranslation,
+               let pid = speakerTracker.currentPartialId {
+                translationCoordinator.dispatchPartial(
+                    text: text,
+                    detectedLang: result.detectedLanguage,
+                    segmentId: pid
+                ) { [weak self] id, translated in
+                    guard let self, let idx = self.segments.firstIndex(where: { $0.id == id }) else { return }
+                    // 该段已转正则不回写——final 译文是权威，不能被迟到的 partial 译文覆盖
+                    if self.segments[idx].type != .final {
+                        self.segments[idx].translatedText = translated
+                    }
+                }
+            }
         } else {
             let segId = speakerTracker.handleFinal(result: result, in: &segments)
             translationCoordinator.dispatch(
