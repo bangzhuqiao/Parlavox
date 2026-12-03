@@ -204,6 +204,12 @@ final class ASREngineManager: ObservableObject {
 
         log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
 
+        // 启动5分钟 checkpoint，防崩溃丢失长会议内容
+        RecordingCheckpoint.shared.startCheckpointing(
+            startMs: recordingStartMs,
+            mode: meetingMode
+        ) { [weak self] in self?.segments ?? [] }
+
         // SF：每次录音重建（locale 随模式变化），先用 selfSegmentation=true 自己切句
         let sf = makeSFEngine(meetingMode: meetingMode)
         sf.selfSegmentation = true
@@ -293,6 +299,9 @@ final class ASREngineManager: ObservableObject {
         } else {
             log("⚠️ 无段落，不创建笔记（录音太短或麦克风无声）")
         }
+
+        // 正常停止 → 清除 checkpoint（内容已安全写入笔记）
+        RecordingCheckpoint.shared.clear()
         log("录音已停止，WhisperKit 保持热备")
 
         // 10 分钟无录音：释放 Whisper 实例，回收 ~0.5-2GB 内存

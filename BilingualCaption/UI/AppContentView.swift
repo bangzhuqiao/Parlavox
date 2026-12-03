@@ -31,11 +31,9 @@ struct AppContentView: View {
                 ToolbarItemGroup(placement: .primaryAction) {
                     let hasFinals = !asrManager.segments.filter({ $0.type == .final }).isEmpty
                     if hasFinals && !captureManager.isRecording {
+                        // 笔记由 stop() 自动创建，这里只提供导出和清空
+                        // 不再有"保存笔记"按钮，防止一场会议创建多篇笔记
                         ExportMenuButton(segments: asrManager.segments)
-                        Button(action: saveNote) {
-                            Label("保存笔记", systemImage: "note.text.badge.plus")
-                        }
-                        .disabled(floatingState.isSaving)
                         Button(action: { asrManager.segments.removeAll() }) {
                             Label("清空", systemImage: "trash")
                         }
@@ -59,11 +57,13 @@ struct AppContentView: View {
         .animation(.spring(duration: 0.3), value: floatingState.showNoteSavedToast)
         .onAppear { Task { await StartupDiagnostics.shared.runAll() } }
         .onChange(of: captureManager.isRecording) { _, isRecording in
-            // 停止录音后，延迟 1s（等笔记创建完成）显示 toast
+            // 停止录音后等 ASR 建完笔记再显示 Toast
+            // 记录停止前的笔记数量，只有新增了才弹出
             if !isRecording {
+                let countBefore = NotesManager.shared.notes.count
                 Task {
-                    try? await Task.sleep(nanoseconds: 1_200_000_000)
-                    if !NotesManager.shared.notes.isEmpty {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    if NotesManager.shared.notes.count > countBefore {
                         floatingState.showNoteSavedToast = true
                         try? await Task.sleep(nanoseconds: 4_000_000_000)
                         floatingState.showNoteSavedToast = false

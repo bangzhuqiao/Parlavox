@@ -40,6 +40,26 @@ struct BilingualCaptionApp: App {
                             Task { await asrManager.preloadWhisper() }
                             // 后台静默下载 Small 模型（若未下载）
                             Task { ModelAutoUpgrade.shared.startIfNeeded() }
+                            // 检测崩溃后遗留的 checkpoint，提示用户恢复
+                            if let recovery = RecordingCheckpoint.shared.pendingRecovery {
+                                let alert = NSAlert()
+                                alert.messageText = "发现未完成的会议记录"
+                                let saved = DateFormatter.localizedString(from: recovery.savedAt,
+                                    dateStyle: .short, timeStyle: .short)
+                                alert.informativeText = "上次会议（\(recovery.meetingMode)）于 \(saved) 自动保存了 \(recovery.segments.count) 段转写内容，是否恢复到笔记中？"
+                                alert.addButton(withTitle: "恢复笔记")
+                                alert.addButton(withTitle: "丢弃")
+                                alert.alertStyle = .informational
+                                if alert.runModal() == .alertFirstButtonReturn {
+                                    let dur = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recovery.recordingStartMs) / 1000))
+                                    NotesManager.shared.createNoteFromRecording(
+                                        segments: recovery.segments,
+                                        durationSeconds: dur,
+                                        languageMode: recovery.meetingMode + "（恢复）"
+                                    )
+                                }
+                                RecordingCheckpoint.shared.clear()
+                            }
                             // 说话人分离后端初始化（默认 speakerkit，pyannote 需用户明确选择才启动）
                             let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "speakerkit"
                             if backend == "speakerkit" {
