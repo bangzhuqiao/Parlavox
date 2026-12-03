@@ -5,14 +5,32 @@ actor OllamaTranslationEngine {
     init() {}
 
     func checkAvailability() async -> Bool {
-        // OllamaSettingsManager is @MainActor; read its values on main actor first
-        let (tagsURL, key) = await MainActor.run {
-            (OllamaSettingsManager.shared.tagsEndpoint, OllamaSettingsManager.shared.apiKey)
+        let (tagsURL, selectedModel, key) = await MainActor.run {
+            let m = OllamaSettingsManager.shared
+            return (m.tagsEndpoint, m.selectedModel, m.apiKey)
         }
         guard let url = URL(string: tagsURL) else { return false }
-        var req = URLRequest(url: url, timeoutInterval: 2)
+        var req = URLRequest(url: url, timeoutInterval: 3)
         if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-        return (try? await URLSession.shared.data(for: req)) != nil
+
+        guard let (data, _) = try? await URLSession.shared.data(for: req),
+              let json   = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              let models = json["models"] as? [[String: Any]] else {
+            print("[Translation] Ollama 未响应或返回格式异常")
+            return false
+        }
+
+        // 检查选中模型是否已安装（前缀匹配，如 "qwen3:4b" 匹配 "qwen3:4b"）
+        let baseName = selectedModel.components(separatedBy: ":").first ?? selectedModel
+        let found = models.contains {
+            let name = ($0["name"] as? String) ?? ($0["model"] as? String) ?? ""
+            return name == selectedModel || name.hasPrefix(baseName + ":")
+        }
+        if !found {
+            let available = models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+            print("[Translation] 模型 \(selectedModel) 未安装，已安装: \(available)")
+        }
+        return found
     }
 
     /// direction: "en→zh", "zh→en", or "cleanup"
@@ -56,10 +74,22 @@ actor OllamaTranslationEngine {
         if !apiKey.isEmpty { req.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization") }
         req.httpBody = data
 
-        guard let (resp, _) = try? await URLSession.shared.data(for: req),
-              let json    = try? JSONSerialization.jsonObject(with: resp) as? [String: Any],
-              let raw     = (json["message"] as? [String: Any])?["content"] as? String
-        else { return nil }
+        guard let (resp, _) = try? await URLSession.shared.data(for: req) else {
+            print("[Translation] 网络请求失败")
+            return nil
+        }
+        guard let json = try? JSONSerialization.jsonObject(with: resp) as? [String: Any] else {
+            print("[Translation] 响应解析失败: \(String(data: resp, encoding: .utf8)?.prefix(200) ?? "")")
+            return nil
+        }
+        if let err = json["error"] as? String {
+            print("[Translation] Ollama 错误: \(err)")
+            return nil
+        }
+        guard let raw = (json["message"] as? [String: Any])?["content"] as? String else {
+            print("[Translation] 响应无 message.content: \(json.keys.joined(separator: ","))")
+            return nil
+        }
 
         var content = raw.trimmingCharacters(in: .whitespacesAndNewlines)
 

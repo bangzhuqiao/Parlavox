@@ -276,10 +276,12 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             language: lang,
             temperature: 0.0,
             temperatureFallbackCount: 1,
-            detectLanguage: lang == nil,  // language 为 nil 时必须显式开，否则按英文解码
-            skipSpecialTokens: true,
+            usePrefillPrompt: true,   // 预填充语言提示，改善标点和语言一致性
+            detectLanguage: lang == nil,
+            skipSpecialTokens: false, // 保留标点相关特殊 token，改善英文标点
             withoutTimestamps: false,
-            wordTimestamps: false
+            wordTimestamps: false,
+            suppressBlank: true       // 抑制空白 token，减少无标点输出
         )
 
         do {

@@ -242,7 +242,10 @@ final class ASREngineManager: ObservableObject {
         if meetingMode.needsTranslation {
             Task {
                 let ok = await translationCoordinator.prepare(for: meetingMode)
-                self.log("Ollama \(ok ? "✅ 可用" : "❌ 不可用，将无译文")")
+                let model = OllamaSettingsManager.shared.selectedModel
+                self.log(ok
+                    ? "Ollama ✅ 可用，模型 \(model) 已就绪，翻译开启"
+                    : "Ollama ❌ 不可用（模型 \(model) 未安装或服务未运行）→ 请在设置页安装模型或检查 ollama serve")
             }
         } else {
             translationCoordinator.disable()
