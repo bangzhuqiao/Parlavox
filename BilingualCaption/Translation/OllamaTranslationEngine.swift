@@ -13,24 +13,26 @@ actor OllamaTranslationEngine {
         var req = URLRequest(url: url, timeoutInterval: 3)
         if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
 
-        guard let (data, _) = try? await URLSession.shared.data(for: req),
-              let json   = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let models = json["models"] as? [[String: Any]] else {
-            print("[Translation] Ollama 未响应或返回格式异常")
+        // 只检查 Ollama 是否运行（HTTP 任意响应 = 可用）
+        // 不严格校验模型名——模型不存在时 translate() 会得到 Ollama 错误并打印
+        guard let (data, _) = try? await URLSession.shared.data(for: req) else {
+            print("[Translation] Ollama 未响应（\(tagsURL)），翻译停用")
             return false
         }
 
-        // 检查选中模型是否已安装（前缀匹配，如 "qwen3:4b" 匹配 "qwen3:4b"）
-        let baseName = selectedModel.components(separatedBy: ":").first ?? selectedModel
-        let found = models.contains {
-            let name = ($0["name"] as? String) ?? ($0["model"] as? String) ?? ""
-            return name == selectedModel || name.hasPrefix(baseName + ":")
+        // 附加信息：打印已安装模型列表，方便排查
+        if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let models = json["models"] as? [[String: Any]] {
+            let names = models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
+            let found = names.contains { $0 == selectedModel || $0.hasPrefix(selectedModel.components(separatedBy: ":").first ?? selectedModel) }
+            if !found {
+                print("[Translation] ⚠️ 当前选择的模型 '\(selectedModel)' 未在 Ollama 中找到，已安装: \(names)")
+                print("[Translation] ℹ️ 仍会尝试翻译，若失败请在设置页或底部下拉切换到已安装的模型")
+            } else {
+                print("[Translation] ✅ 模型 '\(selectedModel)' 已就绪")
+            }
         }
-        if !found {
-            let available = models.compactMap { ($0["name"] as? String) ?? ($0["model"] as? String) }
-            print("[Translation] 模型 \(selectedModel) 未安装，已安装: \(available)")
-        }
-        return found
+        return true   // Ollama 在线就算可用，让 translate() 自己处理模型错误
     }
 
     /// direction: "en→zh", "zh→en", or "cleanup"

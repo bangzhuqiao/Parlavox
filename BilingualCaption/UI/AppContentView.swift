@@ -102,9 +102,9 @@ struct SubtitleContentView: View {
             SubtitleScrollView(segments: asrManager.segments)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            // 底部状态栏：三层模型进度（始终可见，不遮字幕）
+            // 底部状态栏：语音/翻译模型选择器（始终可见，不遮字幕）
             ModelStatusBar()
-                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .environmentObject(asrManager)
         }
         .animation(.easeInOut(duration: 0.3), value: asrManager.whisperLoaded)
         .frame(maxWidth: .infinity, maxHeight: .infinity)

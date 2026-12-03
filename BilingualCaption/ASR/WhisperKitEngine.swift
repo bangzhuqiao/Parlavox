@@ -275,13 +275,15 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
             task: .transcribe,
             language: lang,
             temperature: 0.0,
-            temperatureFallbackCount: 1,
-            usePrefillPrompt: true,   // 预填充语言提示，改善标点和语言一致性
+            temperatureFallbackCount: 2,  // 温度梯度回退，提高标点覆盖率
+            usePrefillPrompt: true,       // 预填充语言/任务 token，引导模型输出完整标点
             detectLanguage: lang == nil,
-            skipSpecialTokens: false, // 保留标点相关特殊 token，改善英文标点
+            skipSpecialTokens: true,      // true：过滤 <|endoftext|> 等特殊 token，保留标点
             withoutTimestamps: false,
             wordTimestamps: false,
-            suppressBlank: true       // 抑制空白 token，减少无标点输出
+            suppressBlank: true,          // 抑制纯空白输出，减少无标点片段
+            compressionRatioThreshold: 2.4,
+            logProbThreshold: -1.0
         )
 
         do {
