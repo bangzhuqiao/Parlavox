@@ -24,6 +24,10 @@ app: build
 	@cp ".build/release/$(BINARY)" "$(CONTENTS)/MacOS/"
 	@# Info.plist（TCC 授权的核心，必须在 Contents/ 层）
 	@cp "BilingualCaption/Resources/Info.plist" "$(CONTENTS)/"
+	@# 应用图标
+	@if [ -f "BilingualCaption/Resources/AppIcon.icns" ]; then \
+		cp "BilingualCaption/Resources/AppIcon.icns" "$(CONTENTS)/Resources/AppIcon.icns"; \
+	fi
 	@# SPM 自动生成的资源包（如 WhisperKit 有附带资源）
 	@find .build/release -maxdepth 1 -name "*.resources" \
 		-exec cp -r {} "$(CONTENTS)/Resources/" \; 2>/dev/null || true
