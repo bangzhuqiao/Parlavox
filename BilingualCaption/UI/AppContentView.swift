@@ -135,7 +135,7 @@ struct RecordingControlBar: View {
 
             } else {
                 // 空闲：3 个模式按钮
-                HStack(spacing: 12) {
+                HStack(spacing: 16) {
                     Text("选择会议类型开始录制：")
                         .font(.caption)
                         .foregroundColor(.secondary)
@@ -143,10 +143,11 @@ struct RecordingControlBar: View {
                     ForEach(MeetingMode.allCases) { mode in
                         Button(action: { startRecording(mode: mode) }) {
                             Label(mode.displayName, systemImage: mode.icon)
-                                .frame(minWidth: 90)
+                                .fontWeight(.medium)
+                                .frame(minWidth: 96)
                         }
                         .buttonStyle(.borderedProminent)
-                        .controlSize(.regular)
+                        .controlSize(.large)
                         .tint(modeTint(mode))
                         .help(modeHelp(mode))
                     }
