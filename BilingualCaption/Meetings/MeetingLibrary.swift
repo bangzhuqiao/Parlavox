@@ -26,6 +26,9 @@ final class MeetingLibrary: ObservableObject {
     private let indexFile: URL
     private let foldersFile: URL
 
+    // MARK: 全文搜索缓存（MeetingLibrary+Search.swift 管理）
+    var searchTextCache: [UUID: CachedText] = [:]
+
     // MARK: 防抖落盘（转写编辑器逐键击触发）
     private var transcriptDebounce: Task<Void, Never>?
     private var pendingTranscript: (meetingId: UUID, segments: [NoteSegment])?
@@ -199,6 +202,7 @@ final class MeetingLibrary: ObservableObject {
         meetings[idx].segmentCount = segments.count
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: meetingId)
     }
 
     /// 转写编辑器专用：内存态立即更新，落盘延迟 1s（防止逐键击频繁 IO）。
@@ -228,6 +232,7 @@ final class MeetingLibrary: ObservableObject {
         writeTranscript(meetings[idx], segments: p.segments)
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: p.meetingId)
     }
 
     /// 手记专用：内存态立即更新，落盘延迟 1s。
@@ -253,6 +258,7 @@ final class MeetingLibrary: ObservableObject {
         try? p.text.write(to: userNoteURL(meetings[idx]), atomically: true, encoding: .utf8)
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: p.meetingId)
     }
 
     /// 声纹回填：用最新 ASR segments 重写 transcript.json（说话人标签已更新）。
@@ -278,6 +284,7 @@ final class MeetingLibrary: ObservableObject {
         meetings[idx].hasCorrected = !segments.isEmpty
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: meetingId)
     }
 
     func markSpeakerCalibrated(_ meetingId: UUID) {
@@ -320,6 +327,7 @@ final class MeetingLibrary: ObservableObject {
         meetings[idx].hasSummary = true
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: meetingId)
     }
 
     /// 总结带内存缓存：会议详情「总结」Tab 每次渲染都调 loadSummaries，
@@ -346,6 +354,7 @@ final class MeetingLibrary: ObservableObject {
         meetings[idx].hasUserNote = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         saveMeetingMeta(meetings[idx])
         saveIndex()
+        invalidateSearchCache(meetingId: meetingId)
     }
 
     func loadUserNote(meetingId: UUID) -> String {
@@ -393,6 +402,7 @@ final class MeetingLibrary: ObservableObject {
         try? FileManager.default.removeItem(at: bundleDir(forMeeting: m))
         meetings.removeAll { $0.id == meetingId }
         summariesCache.removeValue(forKey: meetingId)
+        searchTextCache.removeValue(forKey: meetingId)   // C3: 永久删除才清缓存
         saveIndex()
     }
 

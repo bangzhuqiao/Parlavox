@@ -16,6 +16,10 @@ final class MeetingLibraryViewState: ObservableObject {
     @Published var selectedFolderId: UUID? = nil
     @Published var selectedMeetingId: UUID? = nil
     @Published var showNewFolder = false
+
+    // 搜索跳转意图（C1 显式下传；C2 在 onAppear 消费后置 nil 保证重复触发）
+    @Published var searchJumpTab: MeetingDetailState.Tab? = nil
+    @Published var searchJumpSegmentIndex: Int? = nil
 }
 
 struct MeetingLibraryView: View {
@@ -196,6 +200,9 @@ struct LibraryFolderButton: View {
 
 final class MeetingListPanelState: ObservableObject {
     @Published var showEmptyTrashAlert = false
+    @Published var searchQuery = ""
+    @Published var searchResults: [SearchResultGroup] = []
+    var isSearchActive: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
 struct MeetingListPanel: View {
@@ -225,6 +232,9 @@ struct MeetingListPanel: View {
                 Text(panelTitle).font(.headline)
                 Text("(\(meetings.count))").font(.caption).foregroundColor(.secondary)
                 Spacer()
+                if panelState.isSearchActive {
+                    Text("\(panelState.searchResults.count) 场").font(.caption2).foregroundColor(.secondary)
+                }
                 if isTrash && !library.trashedMeetings.isEmpty {
                     Button("清空垃圾箱") { panelState.showEmptyTrashAlert = true }
                         .foregroundColor(.red).font(.caption)
@@ -232,6 +242,33 @@ struct MeetingListPanel: View {
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
+
+            // 搜索框（垃圾箱不可搜）
+            HStack(spacing: 6) {
+                Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.caption)
+                TextField("搜索会议…", text: $panelState.searchQuery)
+                    .textFieldStyle(.plain).font(.body)
+                    .disabled(isTrash)
+                if panelState.isSearchActive {
+                    Button { panelState.searchQuery = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                    .help("清除搜索")
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
+            .padding(.horizontal, 10).padding(.bottom, 6)
+            .onChange(of: panelState.searchQuery) { _, query in
+                // 300ms 防抖
+                Task {
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    await MainActor.run {
+                        panelState.searchResults = library.search(query: query)
+                    }
+                }
+            }
 
             Divider()
 
@@ -246,6 +283,13 @@ struct MeetingListPanel: View {
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if panelState.isSearchActive {
+                // 搜索结果视图
+                SearchResultsView(
+                    results: panelState.searchResults,
+                    query: panelState.searchQuery,
+                    state: state
+                )
             } else {
                 ScrollView {
                     LazyVStack(spacing: 2) {
@@ -271,6 +315,104 @@ struct MeetingListPanel: View {
         } message: {
             Text("将永久删除垃圾箱中的 \(library.trashedMeetings.count) 场会议（含音频与转写），不可恢复。")
         }
+    }
+}
+
+// MARK: - 搜索结果视图
+
+struct SearchResultsView: View {
+    let results: [SearchResultGroup]
+    let query: String
+    @ObservedObject var state: MeetingLibraryViewState
+
+    var body: some View {
+        if results.isEmpty {
+            VStack(spacing: 12) {
+                Image(systemName: "magnifyingglass").font(.system(size: 32)).foregroundColor(.secondary)
+                Text("没有找到「\(query)」").foregroundColor(.secondary)
+                Text("试试其他关键词，或检查拼写")
+                    .font(.caption).foregroundColor(.secondary)
+                Button("清除搜索") { state.selectedMeetingId = nil }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    ForEach(results) { group in
+                        // 会议标题行
+                        Text(group.meeting.title)
+                            .font(.caption.bold())
+                            .foregroundColor(.secondary)
+                            .padding(.horizontal, 12).padding(.top, 10).padding(.bottom, 2)
+
+                        // 命中行（≤3）
+                        ForEach(group.hits) { hit in
+                            SearchHitRow(hit: hit, query: query) {
+                                state.selectedMeetingId = hit.meeting.id
+                                state.searchJumpTab = hit.field.tab
+                                state.searchJumpSegmentIndex = hit.segmentIndex
+                            }
+                        }
+
+                        // "还有 N 条"折叠行
+                        if group.totalCount > group.hits.count {
+                            Text("还有 \(group.totalCount - group.hits.count) 条命中")
+                                .font(.caption2).foregroundColor(.secondary)
+                                .padding(.horizontal, 16).padding(.bottom, 4)
+                        }
+
+                        Divider().padding(.horizontal, 8)
+                    }
+                }
+                .padding(.vertical, 4)
+            }
+        }
+    }
+}
+
+struct SearchHitRow: View {
+    let hit: SearchHit
+    let query: String
+    let onTap: () -> Void
+
+    var body: some View {
+        Button(action: onTap) {
+            HStack(alignment: .top, spacing: 8) {
+                // 字段徽章
+                Text(hit.field.rawValue)
+                    .font(.caption2).bold()
+                    .padding(.horizontal, 5).padding(.vertical, 2)
+                    .background(Capsule().fill(hit.field.labelColor.opacity(0.15)))
+                    .foregroundColor(hit.field.labelColor)
+                    .frame(minWidth: 32)
+
+                // 高亮片段
+                highlightedSnippet
+                    .font(.caption)
+                    .foregroundColor(.primary)
+                    .lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 5)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .background(Color.secondary.opacity(0.0001))  // 扩大点击区域
+        .cornerRadius(6)
+        .padding(.horizontal, 4)
+    }
+
+    private var highlightedSnippet: Text {
+        let s = hit.snippet
+        let hl = hit.highlightRange
+        guard hl.lowerBound < s.endIndex, hl.upperBound <= s.endIndex else {
+            return Text(s)
+        }
+        let before = String(s[s.startIndex..<hl.lowerBound])
+        let match  = String(s[hl])
+        let after  = String(s[hl.upperBound...])
+        return Text(before) + Text(match).bold().foregroundColor(hit.field.labelColor) + Text(after)
     }
 }
 
@@ -393,6 +535,8 @@ final class MeetingDetailState: ObservableObject {
     @Published var noteDirty = false
     @Published var copied = false
     @Published var showSpeakerKitNotReady = false
+    /// 搜索跳转目标段索引，转写/校正版视图在 onAppear 消费后置 nil
+    @Published var pendingJumpIndex: Int? = nil
 }
 
 struct MeetingDetailPanel: View {
@@ -407,8 +551,16 @@ struct MeetingDetailPanel: View {
     var body: some View {
         Group {
             if let meeting = selectedMeeting {
-                MeetingDetailView(meeting: meeting, library: library)
-                    .id(meeting.id)
+                MeetingDetailView(
+                    meeting: meeting, library: library,
+                    jumpTab: state.searchJumpTab,
+                    jumpSegmentIndex: state.searchJumpSegmentIndex
+                ) {
+                    // C2: 消费后置 nil，保证同一会议重复点击可再次触发
+                    state.searchJumpTab = nil
+                    state.searchJumpSegmentIndex = nil
+                }
+                .id(meeting.id)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "waveform.and.mic").font(.system(size: 48)).foregroundColor(.secondary)
@@ -425,6 +577,9 @@ struct MeetingDetailPanel: View {
 struct MeetingDetailView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
+    var jumpTab: MeetingDetailState.Tab? = nil        // C1: 显式下传
+    var jumpSegmentIndex: Int? = nil                   // C1: 显式下传
+    var onJumpConsumed: (() -> Void)? = nil            // C2: 消费后回调置 nil
     @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var s = MeetingDetailState()
 
@@ -531,11 +686,13 @@ struct MeetingDetailView: View {
             switch s.activeTab {
             case .transcript:
                 MeetingTranscriptEditorView(meeting: meeting, library: library,
-                                           viewMode: s.transcriptViewMode)
+                                           viewMode: s.transcriptViewMode,
+                                           jumpToIndex: s.pendingJumpIndex)
                     // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
                     .id(meeting.speakerCalibrated)
             case .corrected:
-                MeetingCorrectedView(meeting: meeting, library: library)
+                MeetingCorrectedView(meeting: meeting, library: library,
+                                    jumpToIndex: s.pendingJumpIndex)
             case .note:
                 noteTab
             case .summary:
@@ -579,7 +736,14 @@ struct MeetingDetailView: View {
             s.title = meeting.title
             s.noteBody = library.loadUserNote(meetingId: meeting.id)
             s.noteDirty = false
-            s.activeTab = meeting.hasTranscript ? .transcript : (meeting.hasUserNote ? .note : .transcript)
+            // C2: 在 onAppear 消费跳转意图（.id(meeting.id) 重建时 onChange 会丢）
+            if let tab = jumpTab {
+                s.activeTab = tab
+                s.pendingJumpIndex = jumpSegmentIndex
+            } else {
+                s.activeTab = meeting.hasTranscript ? .transcript : (meeting.hasUserNote ? .note : .transcript)
+            }
+            onJumpConsumed?()   // 置 nil，保证同会议重复点击可再触发
         }
         .onDisappear { saveNoteIfNeeded() }
         .alert("SpeakerKit 未就绪", isPresented: $s.showSpeakerKitNotReady) {
@@ -821,13 +985,16 @@ struct MeetingTranscriptEditorView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
     var viewMode: MeetingDetailState.TranscriptViewMode = .segments
+    var jumpToIndex: Int? = nil   // C1 下传的搜索跳转目标段索引
     @StateObject private var editorState: MeetingTranscriptEditorState
 
     init(meeting: Meeting, library: MeetingLibrary,
-         viewMode: MeetingDetailState.TranscriptViewMode = .segments) {
+         viewMode: MeetingDetailState.TranscriptViewMode = .segments,
+         jumpToIndex: Int? = nil) {
         self.meeting = meeting
         self.library = library
         self.viewMode = viewMode
+        self.jumpToIndex = jumpToIndex
         _editorState = StateObject(wrappedValue: MeetingTranscriptEditorState(
             segments: MeetingLibrary.shared.loadTranscript(meetingId: meeting.id)))
     }
@@ -838,6 +1005,7 @@ struct MeetingTranscriptEditorView: View {
     }
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             if editorState.segments.isEmpty {
                 VStack(spacing: 12) {
@@ -847,7 +1015,6 @@ struct MeetingTranscriptEditorView: View {
                 .frame(maxWidth: .infinity)
                 .padding(.top, 60)
             } else if viewMode == .bySpeaker {
-                // 按发言人视图：只读展示合并结果，不可逐段编辑
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(Array(displaySegments.enumerated()), id: \.offset) { _, seg in
                         VStack(alignment: .leading, spacing: 4) {
@@ -873,12 +1040,31 @@ struct MeetingTranscriptEditorView: View {
                         MeetingSegmentEditorRow(segment: $editorState.segments[i]) {
                             library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments)
                         }
+                        .id(i)   // 搜索跳转锚点
+                        .background(
+                            editorState.highlightedIndex == i
+                                ? RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.25))
+                                : nil
+                        )
+                        .animation(.easeOut(duration: 0.3), value: editorState.highlightedIndex)
                     }
                     Color.clear.frame(height: 20)
                 }
                 .padding(16)
             }
         }
+        .onAppear {
+            guard let idx = jumpToIndex else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                withAnimation { proxy.scrollTo(idx, anchor: .center) }
+                editorState.highlightedIndex = idx
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await MainActor.run { editorState.highlightedIndex = nil }
+                }
+            }
+        }
+        } // ScrollViewReader
     }
 }
 
@@ -889,9 +1075,11 @@ struct MeetingTranscriptEditorView: View {
 struct MeetingCorrectedView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
+    var jumpToIndex: Int? = nil   // C4: 搜索跳转目标段索引
     @StateObject private var s = MeetingCorrectedViewState()
 
     var body: some View {
+        ScrollViewReader { proxy in
         ScrollView {
             if let segs = s.segments, !segs.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
@@ -901,7 +1089,7 @@ struct MeetingCorrectedView: View {
                     Spacer()
                     CorrectionButton(meeting: meeting, compact: true)
                 }
-                ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                ForEach(Array(segs.enumerated()), id: \.offset) { i, seg in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
                             Text(seg.speaker).font(.caption.bold()).foregroundColor(.secondary)
@@ -914,7 +1102,11 @@ struct MeetingCorrectedView: View {
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+                    .background(RoundedRectangle(cornerRadius: 8).fill(
+                        s.highlightedIndex == i ? Color.yellow.opacity(0.25) : Color.secondary.opacity(0.06)
+                    ))
+                    .animation(.easeOut(duration: 0.3), value: s.highlightedIndex)
+                    .id(i)   // C4: 搜索跳转锚点
                 }
                 Color.clear.frame(height: 20)
             }
@@ -940,8 +1132,20 @@ struct MeetingCorrectedView: View {
             .padding(.top, 60)
             }
         }
-        .onAppear { reloadCorrected() }
+        .onAppear {
+            reloadCorrected()
+            guard let idx = jumpToIndex else { return }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                withAnimation { proxy.scrollTo(idx, anchor: .center) }
+                s.highlightedIndex = idx
+                Task {
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    await MainActor.run { s.highlightedIndex = nil }
+                }
+            }
+        }
         .onChange(of: meeting.hasCorrected) { _, _ in reloadCorrected() }
+        } // ScrollViewReader
     }
 
     private func reloadCorrected() {
@@ -951,6 +1155,7 @@ struct MeetingCorrectedView: View {
 
 final class MeetingCorrectedViewState: ObservableObject {
     @Published var segments: [NoteSegment]?
+    @Published var highlightedIndex: Int? = nil   // C4: 搜索命中高亮
 }
 
 /// 离线校正生成按钮（含进行中进度与错误提示）。
@@ -993,6 +1198,7 @@ struct CorrectionButton: View {
 
 final class MeetingTranscriptEditorState: ObservableObject {
     @Published var segments: [NoteSegment]
+    @Published var highlightedIndex: Int? = nil   // 搜索命中高亮（1.5s 渐出）
     init(segments: [NoteSegment]) { self.segments = segments }
 }
 
