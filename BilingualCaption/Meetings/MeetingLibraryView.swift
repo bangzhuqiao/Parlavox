@@ -365,11 +365,16 @@ struct MeetingRowButton: View {
 }
 
 
-// MARK: - 列3：会议详情（转写 / 手记 / 总结 / 音频 四 Tab）
+// MARK: - 列3：会议详情（转写 / 校正版 / 手记 / 总结 / 音频 五 Tab）
+//
+// 信息架构：主 Tab = 不同数据产物；「逐段/按发言人」= 转写 Tab 内的显示模式，
+// 降级为迷你控件与主 Tab 同行右对齐——一行控件，主从分明。
+// 校正版是独立产物（corrected.json），不属于"显示模式"，故提升为主 Tab。
 
 final class MeetingDetailState: ObservableObject {
     enum Tab: String, CaseIterable {
         case transcript = "转写"
+        case corrected  = "校正版"
         case note       = "手记"
         case summary    = "总结"
         case audio      = "音频"
@@ -377,7 +382,6 @@ final class MeetingDetailState: ObservableObject {
     enum TranscriptViewMode: String, CaseIterable {
         case segments  = "逐段"
         case bySpeaker = "按发言人"
-        case corrected = "离线校正"
     }
     @Published var activeTab: Tab = .transcript
     @Published var transcriptViewMode: TranscriptViewMode = .segments
@@ -493,39 +497,42 @@ struct MeetingDetailView: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.bottom, 10)
 
-            Picker("", selection: $s.activeTab) {
-                ForEach(MeetingDetailState.Tab.allCases, id: \.self) { tab in
-                    Text(tab.rawValue).tag(tab)
+            HStack(spacing: 12) {
+                Picker("", selection: $s.activeTab) {
+                    ForEach(MeetingDetailState.Tab.allCases, id: \.self) { tab in
+                        Text(tab.rawValue).tag(tab)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .frame(maxWidth: 420)
+
+                Spacer()
+
+                // 显示模式迷你控件：仅转写 Tab 可见，small 尺寸与主 Tab 拉开视觉权重
+                if s.activeTab == .transcript {
+                    Picker("", selection: $s.transcriptViewMode) {
+                        ForEach(MeetingDetailState.TranscriptViewMode.allCases, id: \.self) {
+                            Text($0.rawValue).tag($0)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .controlSize(.small)
+                    .frame(width: 140)
+                    .help("「逐段」原始分段；「按发言人」连续同一说话人合并显示（不改数据）")
                 }
             }
-            .pickerStyle(.segmented)
             .padding(.horizontal, 20).padding(.bottom, 10)
-            .frame(maxWidth: 320, alignment: .leading)
 
             Divider()
 
             switch s.activeTab {
             case .transcript:
-                VStack(spacing: 0) {
-                    // 视图模式切换（纯显示层派生，不落盘）
-                    HStack {
-                        Picker("", selection: $s.transcriptViewMode) {
-                            ForEach(MeetingDetailState.TranscriptViewMode.allCases, id: \.self) {
-                                Text($0.rawValue).tag($0)
-                            }
-                        }
-                        .pickerStyle(.segmented)
-                        .frame(width: 230)
-                        .help("「逐段」原始分段；「按发言人」合并显示（不改数据）；「离线校正」大模型重转写+声纹分人（独立产物）")
-                        Spacer()
-                    }
-                    .padding(.horizontal, 16).padding(.vertical, 6)
-                    Divider()
-                    MeetingTranscriptEditorView(meeting: meeting, library: library,
-                                               viewMode: s.transcriptViewMode)
-                        // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
-                        .id(meeting.speakerCalibrated)
-                }
+                MeetingTranscriptEditorView(meeting: meeting, library: library,
+                                           viewMode: s.transcriptViewMode)
+                    // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
+                    .id(meeting.speakerCalibrated)
+            case .corrected:
+                MeetingCorrectedView(meeting: meeting, library: library)
             case .note:
                 noteTab
             case .summary:
@@ -829,9 +836,7 @@ struct MeetingTranscriptEditorView: View {
 
     var body: some View {
         ScrollView {
-            if viewMode == .corrected {
-                correctedContent
-            } else if editorState.segments.isEmpty {
+            if editorState.segments.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "text.alignleft").font(.system(size: 36)).foregroundColor(.secondary)
                     Text("没有转写内容").foregroundColor(.secondary)
@@ -871,21 +876,21 @@ struct MeetingTranscriptEditorView: View {
                 .padding(16)
             }
         }
-        .onAppear { if viewMode == .corrected { reloadCorrected() } }
-        .onChange(of: meeting.hasCorrected) { _, _ in
-            if viewMode == .corrected { reloadCorrected() }
-        }
     }
+}
 
-    // MARK: - 离线校正版（corrected.json，只读展示）
+// MARK: - 校正版 Tab（corrected.json 只读展示 + 生成入口）
 
-    private func reloadCorrected() {
-        editorState.correctedSegments = library.loadCorrected(meetingId: meeting.id)
-    }
+/// 校正版是独立数据产物（大模型重转写+声纹分人），与转写原料分离存放。
+/// 原挂在转写 Tab 的显示模式里——概念错位且造成两排分段控件，现独立为第 5 个主 Tab。
+struct MeetingCorrectedView: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @StateObject private var s = MeetingCorrectedViewState()
 
-    @ViewBuilder
-    private var correctedContent: some View {
-        if let segs = editorState.correctedSegments, !segs.isEmpty {
+    var body: some View {
+        ScrollView {
+            if let segs = s.segments, !segs.isEmpty {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("离线校正版 · 大模型重转写 + 声纹分人")
@@ -930,8 +935,19 @@ struct MeetingTranscriptEditorView: View {
             }
             .frame(maxWidth: .infinity)
             .padding(.top, 60)
+            }
         }
+        .onAppear { reloadCorrected() }
+        .onChange(of: meeting.hasCorrected) { _, _ in reloadCorrected() }
     }
+
+    private func reloadCorrected() {
+        s.segments = library.loadCorrected(meetingId: meeting.id)
+    }
+}
+
+final class MeetingCorrectedViewState: ObservableObject {
+    @Published var segments: [NoteSegment]?
 }
 
 /// 离线校正生成按钮（含进行中进度与错误提示）。
@@ -974,7 +990,6 @@ struct CorrectionButton: View {
 
 final class MeetingTranscriptEditorState: ObservableObject {
     @Published var segments: [NoteSegment]
-    @Published var correctedSegments: [NoteSegment]?
     init(segments: [NoteSegment]) { self.segments = segments }
 }
 
