@@ -22,13 +22,13 @@ struct MeetingLibraryView: View {
     var body: some View {
         HSplitView {
             LibraryFolderPanel(library: library, state: state)
-                .frame(minWidth: 150, idealWidth: 180, maxWidth: 220)
+                .frame(minWidth: 120, idealWidth: 160, maxWidth: 220)
 
             MeetingListPanel(library: library, state: state)
-                .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+                .frame(minWidth: 200, idealWidth: 250, maxWidth: 320)
 
             MeetingDetailPanel(library: library, state: state)
-                .frame(minWidth: 320)
+                .frame(minWidth: 300)
         }
         .sheet(isPresented: $state.showNewFolder) {
             LibraryNewFolderSheet(library: library, isPresented: $state.showNewFolder)
