@@ -985,6 +985,7 @@ struct MeetingSummaryTab: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject private var generator = SummaryGenerator.shared
     @StateObject private var tabState = MeetingSummaryTabState()
+    @StateObject private var cardState = SpeakerAnalysisCardState()
 
     var isGenerating: Bool { generator.generatingId == meeting.id }
     var error: String? { generator.errorMessages[meeting.id] }
@@ -1061,6 +1062,23 @@ struct MeetingSummaryTab: View {
             // ── 内容区：已保存的总结（含刚生成的） ──
             let summaries = library.loadSummaries(meetingId: meeting.id)
             ScrollView {
+                // C2：发言分析卡片置于 ScrollView 内顶部，四分支之前；零模型纯统计
+                if hasContent {
+                    SpeakerAnalysisCard(meeting: meeting, library: library, state: cardState)
+                        .padding(.horizontal, 16).padding(.top, 12)
+                        .onAppear { cardState.recompute(meeting: meeting, library: library) }
+                        // C1：Meeting.== 只比较 id，监听三个具体字段触发重算
+                        .onChange(of: meeting.speakerCalibrated) { _, _ in
+                            cardState.recompute(meeting: meeting, library: library)
+                        }
+                        .onChange(of: meeting.speakerNames) { _, _ in
+                            cardState.recompute(meeting: meeting, library: library)
+                        }
+                        .onChange(of: meeting.segmentCount) { _, _ in
+                            cardState.recompute(meeting: meeting, library: library)
+                        }
+                    Divider().padding(.horizontal, 16).padding(.top, 8)
+                }
                 if let err = error {
                     HStack(alignment: .top, spacing: 8) {
                         Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
@@ -1239,6 +1257,90 @@ struct SpeakerRenamePopover: View {
             }
         }
         .padding(16).frame(minWidth: 240)
+    }
+}
+
+// MARK: - 发言分析卡片
+
+final class SpeakerAnalysisCardState: ObservableObject {
+    @Published var stats: [SpeakerStat] = []
+    @Published var isApproximate: Bool = true
+
+    @MainActor
+    func recompute(meeting: Meeting, library: MeetingLibrary) {
+        let turns    = library.loadSpeakerTurns(meetingId: meeting.id)
+        let segments = library.loadTranscript(meetingId: meeting.id)
+        let (s, approx) = computeSpeakerStats(
+            turns: turns, segments: segments,
+            meetingDurationSeconds: meeting.durationSeconds,
+            displayName: meeting.displaySpeaker
+        )
+        stats = s; isApproximate = approx
+    }
+}
+
+struct SpeakerAnalysisCard: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: SpeakerAnalysisCardState
+
+    private var longestStat: SpeakerStat? { state.stats.max(by: { $0.longestMonologueSeconds < $1.longestMonologueSeconds }) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            // 标题行 + 徽章（R3）
+            HStack {
+                Text("发言分析").font(.headline)
+                Spacer()
+                if state.isApproximate {
+                    Text("按段落估算")
+                        .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                        .overlay(Capsule().stroke(Color.orange, lineWidth: 1))
+                        .foregroundColor(.orange)
+                        .help("未做声纹回填，时长按段落间隔估算；有音频的会议可执行「重试声纹回填」获得精确值")
+                } else {
+                    Text("按声纹时间")
+                        .font(.caption2).padding(.horizontal, 6).padding(.vertical, 2)
+                        .overlay(Capsule().stroke(Color.green, lineWidth: 1))
+                        .foregroundColor(.green)
+                        .help("时长基于声纹分离的时间区间；若分人有误，可在转写页把同一人的多个标签改名为同一名字，统计自动合并")
+                }
+            }
+
+            // 洞察行
+            if let top = longestStat, top.longestMonologueSeconds > 0 {
+                Text("💬 \(top.speaker) 最长连续发言 \(formatDuration(top.longestMonologueSeconds))")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+
+            // 每人行
+            ForEach(state.stats, id: \.speaker) { stat in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color.speaker(for: stat.speaker)).frame(width: 8, height: 8)
+                        Text(stat.speaker).font(.callout.bold())
+                        Spacer()
+                        Text("\(Int((stat.share * 100).rounded()))% · \(formatDuration(stat.totalSeconds))")
+                            .font(.caption.monospacedDigit()).foregroundColor(.secondary)
+                    }
+                    // 占比条
+                    GeometryReader { geo in
+                        ZStack(alignment: .leading) {
+                            RoundedRectangle(cornerRadius: 3).fill(Color.secondary.opacity(0.12))
+                                .frame(height: 4)
+                            RoundedRectangle(cornerRadius: 3).fill(Color.speaker(for: stat.speaker))
+                                .frame(width: geo.size.width * stat.share, height: 4)
+                        }
+                    }
+                    .frame(height: 4)
+                    // 副行
+                    Text("\(stat.turnCount) 轮 · 最长独白 \(formatDuration(stat.longestMonologueSeconds)) · 提问 \(stat.questionCount) 次")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+            }
+        }
+        .padding(12)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.06)))
     }
 }
 

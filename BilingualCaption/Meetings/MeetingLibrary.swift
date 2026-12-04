@@ -355,6 +355,28 @@ final class MeetingLibrary: ObservableObject {
         saveMeetingMeta(meetings[idx])
     }
 
+    // MARK: - 声纹时间区间落盘（speakers.json，三产出处接线后 last-writer-wins）
+
+    private func speakerTurnsURL(_ m: Meeting) -> URL {
+        bundleDir(forMeeting: m).appendingPathComponent("speakers.json")
+    }
+
+    /// 把声纹分离结果写入 bundle/speakers.json（.atomic + NSLog，镜像 marks 范式）。
+    /// last-writer-wins 有意为之：同 audio.wav+SpeakerKit，三次结果语义等价。
+    func saveSpeakerTurns(meetingId: UUID, turns: [SpeakerTurn]) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }),
+              let data = try? JSONEncoder().encode(turns) else { return }
+        do { try data.write(to: speakerTurnsURL(meetings[idx]), options: .atomic) }
+        catch { NSLog("[Parlavox] speakers.json 写入失败: %@", error.localizedDescription) }
+    }
+
+    func loadSpeakerTurns(meetingId: UUID) -> [SpeakerTurn] {
+        guard let m = meeting(id: meetingId),
+              let data = try? Data(contentsOf: speakerTurnsURL(m)),
+              let turns = try? JSONDecoder().decode([SpeakerTurn].self, from: data) else { return [] }
+        return turns
+    }
+
     // MARK: - 录音打点（marks.json，独立于 transcript.json，红线①③）
 
     private func marksURL(_ m: Meeting) -> URL {

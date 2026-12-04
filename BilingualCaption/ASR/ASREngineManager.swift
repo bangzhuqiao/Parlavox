@@ -585,6 +585,7 @@ final class ASREngineManager: ObservableObject {
         if let meetingId = currentMeetingId {
             MeetingLibrary.shared.updateTranscript(meetingId: meetingId, fromASR: segments)
             MeetingLibrary.shared.markSpeakerCalibrated(meetingId)
+            MeetingLibrary.shared.saveSpeakerTurns(meetingId: meetingId, turns: speakers) // ① 录音回填
             log("会议说话人标签已回填")
         }
     }
@@ -619,6 +620,7 @@ final class ASREngineManager: ObservableObject {
         speakerTracker.applyDiarization(speakers: speakers, in: &segs)
         lib.updateTranscript(meetingId: meetingId, fromASR: segs)
         lib.markSpeakerCalibrated(meetingId)
+        lib.saveSpeakerTurns(meetingId: meetingId, turns: speakers) // ② 重试回填
         log("重试回填完成：识别到 \(Set(speakers.map(\.label)).count) 个说话人，标签已写回会议")
     }
 

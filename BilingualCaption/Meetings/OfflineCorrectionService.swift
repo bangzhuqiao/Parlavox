@@ -118,6 +118,7 @@ final class OfflineCorrectionService: ObservableObject {
                 stageText = "声纹分人中…"
                 if let turns = await diarizeOneShot(audioPath: audioPath), !turns.isEmpty {
                     SpeakerTracker().applyDiarization(speakers: turns, in: &segs)
+                    MeetingLibrary.shared.saveSpeakerTurns(meetingId: meeting.id, turns: turns) // ③ 离线校正
                 } else {
                     NSLog("[Parlavox] 离线校正：声纹分人失败，保留原文本")
                 }

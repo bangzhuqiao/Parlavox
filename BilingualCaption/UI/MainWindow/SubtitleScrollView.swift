@@ -165,18 +165,6 @@ struct SpeechBlockRow: View {
         }
     }
 
-    // 确定性哈希：用 unicode scalar 值计算，不用 hashValue（进程间随机化）
-    private var channelColor: Color { Self.speakerColor(block.speaker) }
-
-    private static func speakerColor(_ speaker: String) -> Color {
-        let palette: [Color] = [
-            Color(red: 0.22, green: 0.33, blue: 0.75), // 钴蓝
-            Color(red: 0.15, green: 0.50, blue: 0.38), // 翡翠
-            Color(red: 0.78, green: 0.52, blue: 0.12), // 琥珀
-            Color(red: 0.55, green: 0.28, blue: 0.72), // 紫
-            Color(red: 0.68, green: 0.14, blue: 0.26), // 茜红
-        ]
-        let h = speaker.unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }
-        return palette[abs(h) % palette.count]
-    }
+    // 改调共享 Color.speaker(for:)，私有副本已移至 UI/Extensions.swift
+    private var channelColor: Color { .speaker(for: block.speaker) }
 }
