@@ -89,6 +89,21 @@ final class ASREngineManager: ObservableObject {
     /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
     private(set) var currentMeetingId: UUID?
 
+    /// 录音经过毫秒（与 NoteSegment.timestampMs 同基），非录音中返回 0（C2）
+    var currentRecordingElapsedMs: Int64 {
+        guard recordingStartMs > 0 else { return 0 }
+        return Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs
+    }
+
+    /// C2：打点共享入口，热键和按钮都调这里，不复制逻辑。
+    /// currentMeetingId 为 nil（非录音中）时静默忽略。
+    func addMarkAtCurrentPosition() {
+        guard let mid = currentMeetingId else { return }
+        if let mark = MeetingLibrary.shared.addMark(meetingId: mid, timestampMs: currentRecordingElapsedMs) {
+            noteSavedToast = "⚑ 已打点 \(mark.displayTimestamp)"
+        }
+    }
+
     // Whisper 状态精细化：loaded = 模型在内存里；active = 本次录音正在用
     private var whisperActive = false
     private var whisperLoadTask: Task<Void, Never>?

@@ -38,6 +38,7 @@ struct Meeting: Identifiable, Codable, Equatable {
     var segmentCount: Int          // 冗余计数，列表展示不用每次读 transcript.json
     var schemaVersion: Int
     var speakerNames: [String: String]  // 原始标签 → 显示名（mapping 在 meeting.json，不动段数据）
+    var marksCount: Int                 // 冗余计数，列表徽章不用每次读 marks.json（⑧）
 
     /// 唯一映射出口：所有显示/导出/prompt 一律走这里，原始标签兜底原值
     func displaySpeaker(_ raw: String) -> String { speakerNames[raw] ?? raw }
@@ -62,7 +63,8 @@ struct Meeting: Identifiable, Codable, Equatable {
         source: String = MeetingSource.recording,
         segmentCount: Int = 0,
         schemaVersion: Int = 1,
-        speakerNames: [String: String] = [:]
+        speakerNames: [String: String] = [:],
+        marksCount: Int = 0
     ) {
         self.id = id
         self.dirName = dirName
@@ -84,6 +86,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         self.segmentCount = segmentCount
         self.schemaVersion = schemaVersion
         self.speakerNames  = speakerNames
+        self.marksCount    = marksCount
     }
 
     // 自定义解码：hasCorrected 是后加字段，旧 meeting.json 没有它，
@@ -110,6 +113,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         segmentCount    = try c.decode(Int.self, forKey: .segmentCount)
         schemaVersion   = try c.decode(Int.self, forKey: .schemaVersion)
         speakerNames    = try c.decodeIfPresent([String: String].self, forKey: .speakerNames) ?? [:]
+        marksCount      = try c.decodeIfPresent(Int.self, forKey: .marksCount) ?? 0
     }
 
     static func == (lhs: Meeting, rhs: Meeting) -> Bool { lhs.id == rhs.id }

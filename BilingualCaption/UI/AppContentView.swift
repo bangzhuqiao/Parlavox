@@ -122,6 +122,16 @@ struct RecordingControlBar: View {
 
                     Spacer()
 
+                    // C2：直接调 ASREngineManager 共享方法，与 ⌘⇧M 热键共用同一入口
+                    let amber = Color(red: 0.78, green: 0.52, blue: 0.12)
+                    Button(action: { asrManager.addMarkAtCurrentPosition() }) {
+                        Label("打点", systemImage: "flag.fill")
+                            .foregroundColor(amber)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .tint(amber.opacity(0.14))
+                    .help("打点 ⌘⇧M")
+
                     Button(action: { Task { await captureManager.stopRecording() } }) {
                         Label("停止", systemImage: "stop.circle.fill")
                             .foregroundColor(recColor)

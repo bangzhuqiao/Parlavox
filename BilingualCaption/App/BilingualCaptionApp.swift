@@ -33,6 +33,10 @@ struct BilingualCaptionApp: App {
                         .onAppear {
                             FloatingSubtitlePanel.shared.configure(asrManager: asrManager)
                             DictationController.shared.setup()
+                            // 打点快捷键 ⌘⇧M（C2：只调 ASREngineManager 的共享方法，不复制逻辑）
+                            GlobalHotkeyManager.shared.onMark = { [weak asrManager] in
+                                Task { @MainActor in asrManager?.addMarkAtCurrentPosition() }
+                            }
                             // 不再要求 Accessibility 权限——仅需麦克风和语音识别，不需要监控其他 App
                             // MeetingDetector（Zoom/Teams 自动录制）默认关闭，用户可在设置页手动开启
                             Task { await StartupDiagnostics.shared.runAll() }

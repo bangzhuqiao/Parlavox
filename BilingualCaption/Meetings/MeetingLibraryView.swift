@@ -477,6 +477,14 @@ struct MeetingRowButton: View {
                             .background(Capsule().fill(Color.green.opacity(0.15)))
                             .foregroundColor(.green)
                     }
+                    // ⑧：只读 marksCount 冗余字段，不去读 marks.json
+                    if meeting.marksCount > 0 {
+                        Text("⚑ \(meeting.marksCount)")
+                            .font(.caption2)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(markAmber.opacity(0.15)))
+                            .foregroundColor(markAmber)
+                    }
                 }
                 .font(.caption2)
                 .foregroundColor(isSelected ? .white.opacity(0.65) : .secondary)
@@ -1075,6 +1083,80 @@ struct SpeakerRenamePopover: View {
     }
 }
 
+// MARK: - 标记行
+
+private let markAmber = Color(red: 0.78, green: 0.52, blue: 0.12)
+
+final class MarkRowState: ObservableObject {
+    @Published var showPopover = false
+    @Published var noteInput = ""
+    @Published var showDeleteConfirm = false  // popover 内二次确认（红线⑨）
+}
+
+struct MarkRow: View {
+    let mark: Mark
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @StateObject private var ps = MarkRowState()
+
+    var body: some View {
+        Button {
+            ps.noteInput = mark.note
+            ps.showDeleteConfirm = false
+            ps.showPopover = true
+        } label: {
+            HStack(spacing: 8) {
+                Image(systemName: "flag.fill").foregroundColor(markAmber).font(.caption2)
+                Text(mark.displayTimestamp)
+                    .font(.caption2.monospaced()).foregroundColor(markAmber)
+                Text(mark.note.isEmpty ? "点击补充速记…" : mark.note)
+                    .font(.caption)
+                    .foregroundStyle(mark.note.isEmpty ? AnyShapeStyle(.tertiary) : AnyShapeStyle(.primary))
+                Spacer()
+            }
+            .padding(.horizontal, 10).padding(.vertical, 5)
+            .background(RoundedRectangle(cornerRadius: 6).fill(markAmber.opacity(0.07)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .popover(isPresented: $ps.showPopover) {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("⚑ \(mark.displayTimestamp)").font(.caption.bold()).foregroundColor(markAmber)
+                if ps.showDeleteConfirm {
+                    // 红线⑨：popover 内二次确认态
+                    Text("确认删除这个标记？").font(.caption2).foregroundColor(.red)
+                    HStack {
+                        Button("取消") { ps.showDeleteConfirm = false }
+                        Spacer()
+                        Button("确认删除", role: .destructive) {
+                            library.deleteMark(meetingId: meeting.id, markId: mark.id)
+                            ps.showPopover = false
+                        }
+                    }
+                } else {
+                    TextField("补充速记…", text: $ps.noteInput)
+                        .textFieldStyle(.roundedBorder).frame(width: 200)
+                        .onSubmit {
+                            library.updateMarkNote(meetingId: meeting.id, markId: mark.id, note: ps.noteInput)
+                            ps.showPopover = false
+                        }
+                    HStack {
+                        Button("删除标记", role: .destructive) { ps.showDeleteConfirm = true }
+                        Spacer()
+                        Button("保存") {
+                            library.updateMarkNote(meetingId: meeting.id, markId: mark.id, note: ps.noteInput)
+                            ps.showPopover = false
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(ps.noteInput == mark.note)
+                    }
+                }
+            }
+            .padding(14).frame(minWidth: 230)
+        }
+    }
+}
+
 // MARK: - 音频 Tab
 
 struct MeetingAudioTab: View {
@@ -1214,30 +1296,44 @@ struct MeetingTranscriptEditorView: View {
                 }
                 .padding(16)
             } else {
+                // 逐段视图：标记行内联在转写流里（interleaveMarks 纯函数，单测覆盖）
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(editorState.segments.indices, id: \.self) { i in
-                        MeetingSegmentEditorRow(
-                            segment: $editorState.segments[i],
-                            onSave: { library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments) },
-                            meeting: meeting, library: library,
-                            isRecording: asrManager.currentMeetingId == meeting.id
-                        )
-                        .id(i)   // 搜索跳转锚点
-                        .background(
-                            editorState.highlightedIndex == i
-                                ? RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.25))
-                                : nil
-                        )
-                        .animation(.easeOut(duration: 0.3), value: editorState.highlightedIndex)
+                    ForEach(interleaveMarks(segments: editorState.segments, marks: editorState.marks)) { item in
+                        switch item {
+                        case .segment(let i, _):
+                            MeetingSegmentEditorRow(
+                                segment: $editorState.segments[i],
+                                onSave: { library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments) },
+                                meeting: meeting, library: library,
+                                isRecording: asrManager.currentMeetingId == meeting.id
+                            )
+                            .id(i)   // 搜索跳转锚点：保持原始下标，不受标记插入影响
+                            .background(
+                                editorState.highlightedIndex == i
+                                    ? RoundedRectangle(cornerRadius: 8).fill(Color.yellow.opacity(0.25))
+                                    : nil
+                            )
+                            .animation(.easeOut(duration: 0.3), value: editorState.highlightedIndex)
+                        case .mark(let mark):
+                            MarkRow(mark: mark, meeting: meeting, library: library)
+                                .id(mark.id)
+                        }
                     }
                     Color.clear.frame(height: 20)
                 }
                 .padding(16)
             }
         }
-        .onAppear { performJump(proxy) }
+        .onAppear {
+            performJump(proxy)
+            editorState.marks = library.loadMarks(meetingId: meeting.id)
+        }
         // 视图已存在时的再次跳转（同会议/同 Tab）：onAppear 不触发，靠代次变化驱动
         .onChange(of: jumpNonce) { _, _ in performJump(proxy) }
+        // 打点写入后 marksRevision 变化 → 刷新标记列表
+        .onChange(of: library.marksRevision) { _, _ in
+            editorState.marks = library.loadMarks(meetingId: meeting.id)
+        }
         } // ScrollViewReader
     }
 }
@@ -1388,6 +1484,7 @@ struct CorrectionButton: View {
 final class MeetingTranscriptEditorState: ObservableObject {
     @Published var segments: [NoteSegment]
     @Published var highlightedIndex: Int? = nil   // 搜索命中高亮（1.5s 渐出）
+    @Published var marks: [Mark] = []             // 打点列表，onChange(marksRevision) 刷新
     init(segments: [NoteSegment]) { self.segments = segments }
 }
 

@@ -19,6 +19,8 @@ final class MeetingLibrary: ObservableObject {
     @Published var folders: [NoteFolder] = []
     /// 最近创建的会议 id：会议库视图据此自动选中（toast「查看」→ 直达新会议）
     @Published var lastCreatedMeetingId: UUID?
+    /// 每次写 marks.json 后 +1，转写编辑器据此刷新标记列表（C1：恰好 4 处 = 1 声明 + 3 bump）
+    @Published var marksRevision: Int = 0
 
     static let migrationFlag = SettingsKey.meetingMigrationV1Done.rawValue
 
@@ -333,6 +335,58 @@ final class MeetingLibrary: ObservableObject {
         saveMeetingMeta(meetings[idx])
     }
 
+    // MARK: - 录音打点（marks.json，独立于 transcript.json，红线①③）
+
+    private func marksURL(_ m: Meeting) -> URL {
+        bundleDir(forMeeting: m).appendingPathComponent("marks.json")
+    }
+
+    private func writeMarks(_ marks: [Mark], meeting: Meeting) {
+        guard let data = try? JSONEncoder().encode(marks) else { return }
+        do { try data.write(to: marksURL(meeting), options: .atomic) }
+        catch { NSLog("[Parlavox] marks.json 写入失败: %@", error.localizedDescription) }
+    }
+
+    func loadMarks(meetingId: UUID) -> [Mark] {
+        guard let m = meeting(id: meetingId),
+              let data = try? Data(contentsOf: marksURL(m)),
+              let marks = try? JSONDecoder().decode([Mark].self, from: data) else { return [] }
+        return marks.sorted { $0.timestampMs < $1.timestampMs }
+    }
+
+    @discardableResult
+    func addMark(meetingId: UUID, timestampMs: Int64) -> Mark? {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return nil }
+        var marks = loadMarks(meetingId: meetingId)
+        let mark = Mark(timestampMs: timestampMs)
+        marks.append(mark)
+        writeMarks(marks, meeting: meetings[idx])
+        marksRevision += 1   // C1 bump ① — 三个写方法各自显式 bump，grep 恰好 4 处
+        meetings[idx].marksCount = marks.count
+        saveMeetingMeta(meetings[idx])
+        return mark
+    }
+
+    func updateMarkNote(meetingId: UUID, markId: UUID, note: String) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        var marks = loadMarks(meetingId: meetingId)
+        guard let mi = marks.firstIndex(where: { $0.id == markId }) else { return }
+        marks[mi].note = note
+        writeMarks(marks, meeting: meetings[idx])
+        marksRevision += 1   // C1 bump ②
+        saveMeetingMeta(meetings[idx])
+    }
+
+    func deleteMark(meetingId: UUID, markId: UUID) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        var marks = loadMarks(meetingId: meetingId)
+        marks.removeAll { $0.id == markId }
+        writeMarks(marks, meeting: meetings[idx])
+        marksRevision += 1   // C1 bump ③
+        meetings[idx].marksCount = marks.count
+        saveMeetingMeta(meetings[idx])
+    }
+
     // MARK: - 总结
 
     func saveSummary(meetingId: UUID, type: String, content: String) {
@@ -480,8 +534,11 @@ final class MeetingLibrary: ObservableObject {
         let durStr = String(format: "%d:%02d", meeting.durationSeconds / 60, meeting.durationSeconds % 60)
         let spk = Array(Set(segments.map { meeting.displaySpeaker($0.speaker) })).sorted().joined(separator: ", ")
 
+        let marks = loadMarks(meetingId: meeting.id)
         var md = "# \(meeting.title)\n\n"
-        md += "**日期：** \(fmt.string(from: meeting.date))  |  **时长：** \(durStr)  |  **语言：** \(meeting.languageMode)  |  **说话人：** \(spk.isEmpty ? "未知" : spk)\n\n"
+        var headerLine = "**日期：** \(fmt.string(from: meeting.date))  |  **时长：** \(durStr)  |  **语言：** \(meeting.languageMode)  |  **说话人：** \(spk.isEmpty ? "未知" : spk)"
+        if meeting.marksCount > 0 { headerLine += "  |  **标记：** \(meeting.marksCount)" }  // C3
+        md += headerLine + "\n\n"
 
         let summaries = loadSummaries(meetingId: meeting.id)
         if !summaries.isEmpty {
@@ -494,11 +551,19 @@ final class MeetingLibrary: ObservableObject {
             md += "## 手记\n\n\(note)\n\n"
         }
         md += "---\n\n"
-        for seg in segments {
-            md += "### \(seg.displayTimestamp) — \(meeting.displaySpeaker(seg.speaker))\n\n"
-            md += "> **原文：** \(seg.originalText)\n"
-            if let t = seg.translatedText, !t.isEmpty { md += "> **译文：** \(t)\n" }
-            md += "\n"
+        // C3：复用 interleaveMarks，标记行输出为 > ⚑ **mm:ss** 速记
+        for item in interleaveMarks(segments: segments, marks: marks) {
+            switch item {
+            case .segment(_, let seg):
+                md += "### \(seg.displayTimestamp) — \(meeting.displaySpeaker(seg.speaker))\n\n"
+                md += "> **原文：** \(seg.originalText)\n"
+                if let t = seg.translatedText, !t.isEmpty { md += "> **译文：** \(t)\n" }
+                md += "\n"
+            case .mark(let mark):
+                md += "> ⚑ **\(mark.displayTimestamp)**"
+                if !mark.note.isEmpty { md += " \(mark.note)" }
+                md += "\n\n"
+            }
         }
         return md
     }
