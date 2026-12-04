@@ -48,32 +48,30 @@ private func buildUnansweredInput(
     let questionIndices = segs.indices.filter { isQuestion(segs[$0].originalText) }
     guard !questionIndices.isEmpty else { return nil }
 
-    for w in [windowSize, 3, 1] {
-        var ranges = questionIndices.map { i in i...min(i + w, segs.count - 1) }
+    // 与主实现逐字一致：公用 mergedRanges + renderLines
+    func mergedRanges(windowSize w: Int) -> [ClosedRange<Int>] {
         var merged: [ClosedRange<Int>] = []
-        for r in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        for r in questionIndices.map({ i in i...min(i + w, segs.count - 1) })
+                                 .sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = merged.last, r.lowerBound <= last.upperBound + 1 {
                 merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
             } else { merged.append(r) }
         }
-        var lines: [String] = []
-        for range in merged {
-            for i in range {
-                let seg = segs[i]
-                lines.append("[\(seg.displayTimestamp)] \(displayName(seg.speaker)): \(seg.originalText)")
-            }
-        }
-        let result = lines.joined(separator: "\n")
+        return merged
+    }
+
+    func renderLines(ranges: [ClosedRange<Int>]) -> String {
+        ranges.flatMap { $0 }.map { i -> String in
+            "[\(segs[i].displayTimestamp)] \(displayName(segs[i].speaker)): \(segs[i].originalText)"
+        }.joined(separator: "\n")
+    }
+
+    for w in [windowSize, 3, 1] {
+        let result = renderLines(ranges: mergedRanges(windowSize: w))
         if result.count <= maxChars { return result }
     }
 
-    // 截尾兜底
-    var lines: [String] = []
-    for i in questionIndices.flatMap({ i in [i, min(i + 1, segs.count - 1)] }) {
-        let seg = segs[i]
-        lines.append("[\(seg.displayTimestamp)] \(displayName(seg.speaker)): \(seg.originalText)")
-    }
-    var result = Array(Set(lines)).sorted().joined(separator: "\n")
+    var result = renderLines(ranges: mergedRanges(windowSize: 0))
     if result.count > maxChars { result = String(result.prefix(maxChars)) + "\n...[内容过长已截断]" }
     return result
 }

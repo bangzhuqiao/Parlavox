@@ -71,43 +71,33 @@ func buildUnansweredInput(
     let questionIndices = segs.indices.filter { isQuestion(segs[$0].originalText) }
     guard !questionIndices.isEmpty else { return nil }
 
-    // 尝试逐渐缩小窗口直到满足预算
-    for w in [windowSize, 3, 1] {
-        // 构建区间并合并重叠
-        var ranges: [ClosedRange<Int>] = questionIndices.map { i in
-            i...min(i + w, segs.count - 1)
-        }
-        // 合并相邻/重叠区间
+    // 公用：构建并合并区间（主循环和兜底都调此函数，消除重复段）
+    func mergedRanges(windowSize w: Int) -> [ClosedRange<Int>] {
         var merged: [ClosedRange<Int>] = []
-        for r in ranges.sorted(by: { $0.lowerBound < $1.lowerBound }) {
+        for r in questionIndices.map({ i in i...min(i + w, segs.count - 1) })
+                                 .sorted(by: { $0.lowerBound < $1.lowerBound }) {
             if let last = merged.last, r.lowerBound <= last.upperBound + 1 {
                 merged[merged.count - 1] = last.lowerBound...max(last.upperBound, r.upperBound)
-            } else {
-                merged.append(r)
-            }
+            } else { merged.append(r) }
         }
+        return merged
+    }
 
-        // 拼装行（只含原文，不含译文；全部过 displayName）
-        var lines: [String] = []
-        for range in merged {
-            for i in range {
-                let seg = segs[i]
-                lines.append("[\(seg.displayTimestamp)] \(displayName(seg.speaker)): \(seg.originalText)")
-            }
-        }
-        let result = lines.joined(separator: "\n")
+    // 拼行（只含原文，不含译文；全部过 displayName）
+    func renderLines(ranges: [ClosedRange<Int>]) -> String {
+        ranges.flatMap { $0 }.map { i -> String in
+            "[\(segs[i].displayTimestamp)] \(displayName(segs[i].speaker)): \(segs[i].originalText)"
+        }.joined(separator: "\n")
+    }
+
+    // 逐步缩小窗口直到满足预算（优先保住全部问句）
+    for w in [windowSize, 3, 1] {
+        let result = renderLines(ranges: mergedRanges(windowSize: w))
         if result.count <= maxChars { return result }
     }
 
-    // 仍超预算：截尾，但确保所有问句行保留
-    var lines: [String] = []
-    for range in questionIndices.map({ i -> ClosedRange<Int> in i...min(i + 1, segs.count - 1) }) {
-        for i in range {
-            let seg = segs[i]
-            lines.append("[\(seg.displayTimestamp)] \(displayName(seg.speaker)): \(seg.originalText)")
-        }
-    }
-    var result = lines.joined(separator: "\n")
+    // 仍超预算：窗口=0（只问句行本身），合并后截尾
+    var result = renderLines(ranges: mergedRanges(windowSize: 0))
     if result.count > maxChars {
         result = String(result.prefix(maxChars)) + "\n...[内容过长已截断]"
     }
