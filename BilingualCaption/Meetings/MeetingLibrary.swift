@@ -314,6 +314,25 @@ final class MeetingLibrary: ObservableObject {
         return path
     }
 
+    // MARK: - 说话人重命名（只写 meeting.json，不动 transcript.json / corrected.json）
+
+    /// 写 speakerNames[raw] = displayName（trim 后为空或与 raw 相同则忽略）。
+    /// 允许把多个原始标签映射成同一显示名（显示层合并）。
+    func renameSpeaker(meetingId: UUID, from raw: String, to displayName: String) {
+        let name = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty, name != raw else { return }
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].speakerNames[raw] = name
+        saveMeetingMeta(meetings[idx])
+    }
+
+    /// 删除 speakerNames[raw]，该原始标签恢复显示原始值。
+    func clearSpeakerName(meetingId: UUID, raw: String) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].speakerNames.removeValue(forKey: raw)
+        saveMeetingMeta(meetings[idx])
+    }
+
     // MARK: - 总结
 
     func saveSummary(meetingId: UUID, type: String, content: String) {
@@ -459,7 +478,7 @@ final class MeetingLibrary: ObservableObject {
         let segments = loadTranscript(meetingId: meeting.id)
         let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd HH:mm"
         let durStr = String(format: "%d:%02d", meeting.durationSeconds / 60, meeting.durationSeconds % 60)
-        let spk = Array(Set(segments.map(\.speaker))).sorted().joined(separator: ", ")
+        let spk = Array(Set(segments.map { meeting.displaySpeaker($0.speaker) })).sorted().joined(separator: ", ")
 
         var md = "# \(meeting.title)\n\n"
         md += "**日期：** \(fmt.string(from: meeting.date))  |  **时长：** \(durStr)  |  **语言：** \(meeting.languageMode)  |  **说话人：** \(spk.isEmpty ? "未知" : spk)\n\n"
@@ -476,7 +495,7 @@ final class MeetingLibrary: ObservableObject {
         }
         md += "---\n\n"
         for seg in segments {
-            md += "### \(seg.displayTimestamp) — \(seg.speaker)\n\n"
+            md += "### \(seg.displayTimestamp) — \(meeting.displaySpeaker(seg.speaker))\n\n"
             md += "> **原文：** \(seg.originalText)\n"
             if let t = seg.translatedText, !t.isEmpty { md += "> **译文：** \(t)\n" }
             md += "\n"
@@ -497,7 +516,7 @@ final class MeetingLibrary: ObservableObject {
                     absoluteEndMs: seg.timestampMs,
                     originalText: seg.originalText,
                     translatedText: seg.translatedText,
-                    speakerLabel: seg.speaker,
+                    speakerLabel: meeting.displaySpeaker(seg.speaker),
                     asrEngine: "meeting"
                 )
             }
@@ -548,7 +567,9 @@ final class MeetingLibrary: ObservableObject {
 
     private func saveMeetingMeta(_ meeting: Meeting) {
         guard let data = try? JSONEncoder().encode(meeting) else { return }
-        try? data.write(to: bundleDir(forMeeting: meeting).appendingPathComponent("meeting.json"))
+        let url = bundleDir(forMeeting: meeting).appendingPathComponent("meeting.json")
+        do { try data.write(to: url, options: .atomic) }
+        catch { NSLog("[Parlavox] meeting.json 写入失败: %@", error.localizedDescription) }
     }
 
     private func saveIndex() {

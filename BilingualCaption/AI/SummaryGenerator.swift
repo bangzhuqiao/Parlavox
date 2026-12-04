@@ -68,7 +68,7 @@ final class SummaryGenerator: ObservableObject {
             .filter { !$0.originalText.isEmpty }
         guard !segs.isEmpty else { return nil }
         return segs.map { seg in
-            var line = "[\(seg.displayTimestamp)] \(seg.speaker): \(seg.originalText)"
+            var line = "[\(seg.displayTimestamp)] \(meeting.displaySpeaker(seg.speaker)): \(seg.originalText)"
             if let t = seg.translatedText, !t.isEmpty { line += "\n  → \(t)" }
             return line
         }.joined(separator: "\n")

@@ -959,6 +959,122 @@ struct MeetingSummaryTab: View {
     }
 }
 
+// MARK: - 说话人重命名组件
+
+/// popover 弹窗状态（收敛进 ObservableObject，避免 @State macro plugin 问题）
+final class SpeakerRenameButtonState: ObservableObject {
+    @Published var showPopover = false
+    @Published var nameInput = ""
+}
+
+/// 可点击的说话人标签，点击弹 popover 重命名。
+/// 录音中的会议禁用点击（isRecording 由外层传入）。
+struct SpeakerRenameButton: View {
+    let raw: String                      // 原始标签（meeting.speakerNames 的 key）
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    var isRecording: Bool = false
+    var font: Font = .caption.bold()
+    var foregroundColor: Color = .secondary
+    @StateObject private var ps = SpeakerRenameButtonState()
+
+    var displayName: String { meeting.displaySpeaker(raw) }
+
+    var body: some View {
+        Button {
+            ps.nameInput = displayName
+            ps.showPopover = true
+        } label: {
+            Text(displayName).font(font).foregroundColor(foregroundColor)
+        }
+        .buttonStyle(.plain)
+        .disabled(isRecording)
+        .help(isRecording ? "录音结束后再重命名" : "点击重命名说话人")
+        .popover(isPresented: $ps.showPopover) {
+            SpeakerRenamePopover(
+                raw: raw, allRaws: [raw],
+                meeting: meeting, library: library,
+                nameInput: $ps.nameInput, isPresented: $ps.showPopover
+            )
+        }
+    }
+}
+
+/// 按发言人视图专用：一个显示名下可对应多个原始标签（C1）
+struct SpeakerRenameButtonMulti: View {
+    let displayName: String              // 当前显示名（已映射）
+    let raws: [String]                   // 该显示名对应的全部原始标签
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    var isRecording: Bool = false
+    @StateObject private var ps = SpeakerRenameButtonState()
+
+    var body: some View {
+        Button {
+            ps.nameInput = displayName
+            ps.showPopover = true
+        } label: {
+            Text(displayName).font(.caption.bold()).foregroundColor(.secondary)
+        }
+        .buttonStyle(.plain)
+        .disabled(isRecording)
+        .help(isRecording ? "录音结束后再重命名" : "点击重命名说话人")
+        .popover(isPresented: $ps.showPopover) {
+            SpeakerRenamePopover(
+                raw: raws.first ?? displayName, allRaws: raws,
+                meeting: meeting, library: library,
+                nameInput: $ps.nameInput, isPresented: $ps.showPopover
+            )
+        }
+    }
+}
+
+struct SpeakerRenamePopover: View {
+    let raw: String           // 代表原始标签（文案用）
+    let allRaws: [String]     // 确认/恢复时循环操作的全部 raw（C1）
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @Binding var nameInput: String
+    @Binding var isPresented: Bool
+
+    private var hasMapping: Bool { meeting.speakerNames[raw] != nil }
+    private var trimmed: String { nameInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("原始标签：\(raw)").font(.caption2).foregroundColor(.secondary)
+            if allRaws.count > 1 {
+                Text("将重命名本会议中所有「\(raw)」等 \(allRaws.count) 个原始标签")
+                    .font(.caption2).foregroundColor(.secondary)
+            } else {
+                Text("将重命名本会议中所有「\(raw)」")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
+            TextField("输入真实姓名", text: $nameInput)
+                .textFieldStyle(.roundedBorder).frame(width: 200)
+            HStack(spacing: 8) {
+                Button("取消", role: .cancel) { isPresented = false }
+                if hasMapping {
+                    Button("恢复默认", role: .destructive) {
+                        // C1：循环清除所有原始标签的映射
+                        for r in allRaws { library.clearSpeakerName(meetingId: meeting.id, raw: r) }
+                        isPresented = false
+                    }
+                }
+                Spacer()
+                Button("确定") {
+                    // C1：循环写入所有原始标签的映射
+                    for r in allRaws { library.renameSpeaker(meetingId: meeting.id, from: r, to: trimmed) }
+                    isPresented = false
+                }
+                .disabled(trimmed.isEmpty)
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding(16).frame(minWidth: 240)
+    }
+}
+
 // MARK: - 音频 Tab
 
 struct MeetingAudioTab: View {
@@ -1009,6 +1125,7 @@ struct MeetingTranscriptEditorView: View {
     var jumpToIndex: Int? = nil        // C1 下传的搜索跳转目标段索引
     var jumpNonce: Int = 0             // 跳转代次：值变化即触发滚动（同段重复点击也能再跳）
     var onJumpHandled: (() -> Void)? = nil   // 滚动消费后回调，置 nil 防切 Tab 回来重复跳
+    @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var editorState: MeetingTranscriptEditorState
 
     init(meeting: Meeting, library: MeetingLibrary,
@@ -1041,9 +1158,26 @@ struct MeetingTranscriptEditorView: View {
         }
     }
 
-    // 视图层派生：按发言人模式合并显示，不写盘
-    private var displaySegments: [NoteSegment] {
-        viewMode == .bySpeaker ? editorState.segments.mergedBySpeaker() : editorState.segments
+    // 逐段模式：原始段数组（编辑）
+    private var displaySegments: [NoteSegment] { editorState.segments }
+
+    // C3: 按发言人模式 — 先映射显示名再单次合并，不写盘
+    private var bySpeakerBlocks: [NoteSegment] {
+        editorState.segments.map { seg -> NoteSegment in
+            var s = seg; s.speaker = meeting.displaySpeaker(seg.speaker); return s
+        }.mergedBySpeaker()
+    }
+
+    // C1: 显示名 → 全部原始标签（一对多映射，供 SpeakerRenameButtonMulti 使用）
+    private var displayToRaws: [String: [String]] {
+        var d: [String: [String]] = [:]
+        for seg in editorState.segments {
+            let disp = meeting.displaySpeaker(seg.speaker)
+            if !d[disp, default: []].contains(seg.speaker) {
+                d[disp, default: []].append(seg.speaker)
+            }
+        }
+        return d
     }
 
     var body: some View {
@@ -1058,10 +1192,16 @@ struct MeetingTranscriptEditorView: View {
                 .padding(.top, 60)
             } else if viewMode == .bySpeaker {
                 VStack(alignment: .leading, spacing: 14) {
-                    ForEach(Array(displaySegments.enumerated()), id: \.offset) { _, seg in
+                    ForEach(Array(bySpeakerBlocks.enumerated()), id: \.offset) { _, seg in
                         VStack(alignment: .leading, spacing: 4) {
                             HStack(spacing: 6) {
-                                Text(seg.speaker).font(.caption.bold()).foregroundColor(.secondary)
+                                // C1: 传入该显示名对应的全部原始标签
+                                SpeakerRenameButtonMulti(
+                                    displayName: seg.speaker,
+                                    raws: displayToRaws[seg.speaker] ?? [seg.speaker],
+                                    meeting: meeting, library: library,
+                                    isRecording: asrManager.currentMeetingId == meeting.id
+                                )
                                 Text(seg.displayTimestamp).font(.caption2).foregroundStyle(.tertiary)
                             }
                             Text(seg.originalText).font(.body)
@@ -1079,9 +1219,12 @@ struct MeetingTranscriptEditorView: View {
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(editorState.segments.indices, id: \.self) { i in
-                        MeetingSegmentEditorRow(segment: $editorState.segments[i]) {
-                            library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments)
-                        }
+                        MeetingSegmentEditorRow(
+                            segment: $editorState.segments[i],
+                            onSave: { library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments) },
+                            meeting: meeting, library: library,
+                            isRecording: asrManager.currentMeetingId == meeting.id
+                        )
                         .id(i)   // 搜索跳转锚点
                         .background(
                             editorState.highlightedIndex == i
@@ -1112,6 +1255,7 @@ struct MeetingCorrectedView: View {
     var jumpToIndex: Int? = nil        // C4: 搜索跳转目标段索引
     var jumpNonce: Int = 0             // 跳转代次：值变化即触发滚动（同段重复点击也能再跳）
     var onJumpHandled: (() -> Void)? = nil   // 滚动消费后回调，置 nil 防切 Tab 回来重复跳
+    @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var s = MeetingCorrectedViewState()
 
     /// 搜索跳转：滚动到命中段并短暂高亮，消费后回调置 nil
@@ -1142,7 +1286,11 @@ struct MeetingCorrectedView: View {
                 ForEach(Array(segs.enumerated()), id: \.offset) { i, seg in
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
-                            Text(seg.speaker).font(.caption.bold()).foregroundColor(.secondary)
+                            // 出口③：校正版说话人标签
+                            SpeakerRenameButton(
+                                raw: seg.speaker, meeting: meeting, library: library,
+                                isRecording: asrManager.currentMeetingId == meeting.id
+                            )
                             Text(seg.displayTimestamp).font(.caption2).foregroundStyle(.tertiary)
                         }
                         Text(seg.originalText).font(.body)
@@ -1249,11 +1397,19 @@ final class MeetingTranscriptEditorState: ObservableObject {
 struct MeetingSegmentEditorRow: View {
     @Binding var segment: NoteSegment
     let onSave: () -> Void
+    // C2: 透传参数，驱动 SpeakerRenameButton
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    var isRecording: Bool = false
     @StateObject private var rowState: MeetingSegmentRowState
 
-    init(segment: Binding<NoteSegment>, onSave: @escaping () -> Void) {
+    init(segment: Binding<NoteSegment>, onSave: @escaping () -> Void,
+         meeting: Meeting, library: MeetingLibrary, isRecording: Bool = false) {
         _segment = segment
         self.onSave = onSave
+        self.meeting = meeting
+        self.library = library
+        self.isRecording = isRecording
         _rowState = StateObject(wrappedValue: MeetingSegmentRowState(
             original: segment.wrappedValue.originalText,
             translated: segment.wrappedValue.translatedText ?? ""
@@ -1264,7 +1420,12 @@ struct MeetingSegmentEditorRow: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Circle().fill(Color.accentColor).frame(width: 6, height: 6)
-                Text(segment.speaker).font(.caption.bold()).foregroundColor(.accentColor)
+                // 出口①：逐段行说话人标签
+                SpeakerRenameButton(
+                    raw: segment.speaker, meeting: meeting, library: library,
+                    isRecording: isRecording,
+                    font: .caption.bold(), foregroundColor: .accentColor
+                )
                 Text(segment.displayTimestamp).font(.caption2.monospaced()).foregroundColor(.secondary)
             }
 
