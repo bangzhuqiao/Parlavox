@@ -79,8 +79,7 @@ final class ASREngineManager: ObservableObject {
     private var isRecording = false
     private var recordingStartMs: Int64 = 0
     private var expectedDiarizationPath: String?
-    /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
-    private(set) var currentMeetingId: UUID?
+    private var lastRecordingNoteId: UUID?
 
     // Whisper 状态精细化：loaded = 模型在内存里；active = 本次录音正在用
     private var whisperActive = false
@@ -242,7 +241,7 @@ final class ASREngineManager: ObservableObject {
         isRecording = true
         segments = []
         expectedDiarizationPath = nil
-        currentMeetingId = nil
+        lastRecordingNoteId = nil
         debugLog = []
         speakerTracker.reset()
         currentSpeaker = "Speaker A"
@@ -334,27 +333,27 @@ final class ASREngineManager: ObservableObject {
         }
         speakerTracker.reset()
 
-        // 自动创建会议（包含刚转正的 partial 段）：会议聚合根落盘，
-        // 音频文件随后由 AudioCaptureManager 归档进 bundle
+        // 自动创建笔记（包含刚转正的 partial 段）
         let segsToSave = segments.filter { !$0.originalText.isEmpty }
         log("停止时 segments=\(segments.count) 有效=\(segsToSave.count)")
         if !segsToSave.isEmpty {
             let dur = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs) / 1000))
-            let meeting = MeetingLibrary.shared.createMeetingFromRecording(
+            let note = NotesManager.shared.createNoteFromRecording(
                 segments: segsToSave,
                 durationSeconds: dur,
                 languageMode: currentMeetingMode.displayName
             )
-            currentMeetingId = meeting.id
-            log("会议已保存: \"\(meeting.title)\"（\(segsToSave.count) 段）→ \(meeting.dirName)")
+            lastRecordingNoteId = note.id
+            let dir = NotesManager.shared.noteDirectoryURL(for: note.folderId)
+            log("笔记已保存: \"\(note.title)\"（\(segsToSave.count) 段）→ \(dir.path)")
             // 轻提示让用户立刻看到闭环，3s 自动消失
-            noteSavedToast = meeting.title
+            noteSavedToast = note.title
             Task { [weak self] in
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 self?.noteSavedToast = nil
             }
         } else {
-            log("⚠️ 无段落，不创建会议（录音太短或麦克风无声）")
+            log("⚠️ 无段落，不创建笔记（录音太短或麦克风无声）")
         }
 
         // 正常停止 → 清除 checkpoint（内容已安全写入笔记）
@@ -545,19 +544,10 @@ final class ASREngineManager: ObservableObject {
         speakerTracker.applyDiarization(speakers: speakers, in: &segments)
         speakerCalibrated = true   // 视图摘掉"待校准"，按真实说话人重新分块
         log("pyannote 完成，识别到 \(Set(speakers.map(\.label)).count) 个说话人")
-        if let meetingId = currentMeetingId {
-            MeetingLibrary.shared.updateTranscript(meetingId: meetingId, fromASR: segments)
-            MeetingLibrary.shared.markSpeakerCalibrated(meetingId)
-            log("会议说话人标签已回填")
+        if let noteId = lastRecordingNoteId {
+            NotesManager.shared.refreshNoteSpeakers(noteId: noteId, segments: segments)
+            log("笔记说话人标签已回填")
         }
-    }
-
-    /// 录音文件就绪后归档进当前会议 bundle，返回 bundle 内新路径。
-    /// diarization 必须用新路径——文件已被移动，旧路径读不到。
-    @discardableResult
-    func attachAudioToCurrentMeeting(from path: String) -> String? {
-        guard let meetingId = currentMeetingId else { return nil }
-        return MeetingLibrary.shared.attachAudio(meetingId: meetingId, fromPath: path)
     }
 
     // MARK: - Public API

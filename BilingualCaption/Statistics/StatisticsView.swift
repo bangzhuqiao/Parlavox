@@ -1,7 +1,6 @@
 import SwiftUI
 import Foundation
 
-@MainActor
 final class StatisticsState: ObservableObject {
     @Published var totalSessions: Int = 0
     @Published var totalDurationMin: Int = 0
@@ -9,25 +8,47 @@ final class StatisticsState: ObservableObject {
     @Published var languageDistribution: [String: Int] = [:]
     @Published var storageUsedMB: Double = 0
 
-    /// 数据源改为 MeetingLibrary：时长是真实录音时长（meeting.json 里的 durationSeconds），
-    /// 不再是旧实现的 dirs.count * 15 拍脑袋估算
-    func refresh() {
-        let lib = MeetingLibrary.shared
-        let meetings = lib.activeMeetings
+    private let sessionsDir: URL = {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("BilingualCaption/sessions")
+    }()
 
-        totalSessions = meetings.count
-        totalDurationMin = meetings.reduce(0) { $0 + $1.durationSeconds } / 60
+    func refresh() {
+        guard let dirs = try? FileManager.default.contentsOfDirectory(
+            at: sessionsDir, includingPropertiesForKeys: [.creationDateKey, .fileSizeKey],
+            options: .skipsHiddenFiles) else {
+            totalSessions = 0; return
+        }
+
+        totalSessions = dirs.count
+        totalDurationMin = dirs.count * 15
 
         var byDay: [String: Int] = [:]
         let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
+        var storage: Double = 0
         var langDist: [String: Int] = [:]
-        for m in meetings {
-            byDay[fmt.string(from: m.date), default: 0] += 1
-            if !m.languageMode.isEmpty { langDist[m.languageMode, default: 0] += 1 }
+
+        for dir in dirs {
+            if let date = try? dir.resourceValues(forKeys: [.creationDateKey]).creationDate {
+                byDay[fmt.string(from: date), default: 0] += 1
+            }
+            if let enumerator = FileManager.default.enumerator(at: dir,
+                includingPropertiesForKeys: [.fileSizeKey]) {
+                for case let fileURL as URL in enumerator {
+                    let size = (try? fileURL.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    storage += Double(size) / 1024 / 1024
+                }
+            }
+            let metaURL = dir.appendingPathComponent("session_meta.json")
+            if let data = try? Data(contentsOf: metaURL),
+               let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let mode = json["language_mode"] as? String {
+                langDist[mode, default: 0] += 1
+            }
         }
         sessionsByDay = byDay
+        storageUsedMB = storage
         languageDistribution = langDist
-        storageUsedMB = lib.storageSizeMB()
     }
 }
 
@@ -38,8 +59,8 @@ struct StatisticsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 24) {
                 LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 3), spacing: 16) {
-                    StatCard(title: "总会议数", value: "\(stats.totalSessions)", icon: "mic.circle.fill", color: .blue)
-                    StatCard(title: "总时长", value: "\(stats.totalDurationMin) 分", icon: "clock.fill", color: .green)
+                    StatCard(title: "总会话数", value: "\(stats.totalSessions)", icon: "mic.circle.fill", color: .blue)
+                    StatCard(title: "总时长（估算）", value: "\(stats.totalDurationMin) 分", icon: "clock.fill", color: .green)
                     StatCard(title: "存储占用", value: String(format: "%.1f MB", stats.storageUsedMB), icon: "externaldrive.fill", color: .orange)
                 }
                 .padding(.horizontal)
@@ -70,7 +91,7 @@ struct StatisticsView: View {
                 if stats.totalSessions == 0 {
                     VStack(spacing: 12) {
                         Image(systemName: "chart.bar").font(.system(size: 48)).foregroundColor(.secondary)
-                        Text("暂无会议数据").foregroundColor(.secondary)
+                        Text("暂无会话数据").foregroundColor(.secondary)
                         Text("开始录制后统计数据将在此显示").font(.caption).foregroundColor(.secondary)
                     }
                     .frame(maxWidth: .infinity)
