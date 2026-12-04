@@ -66,7 +66,7 @@ final class TranslationCoordinator {
     }
 
     var shouldDispatch: Bool {
-        isEnabled || UserDefaults.standard.bool(forKey: "textCleanup")
+        isEnabled || UserDefaults.standard.bool(forKey: SettingsKey.textCleanup.rawValue)
     }
 
     // MARK: - Dispatch
@@ -83,7 +83,7 @@ final class TranslationCoordinator {
         partialGen += 1   // final 派发使在途 partial 译文失效，防止迟到的旧译文覆盖 final
 
         let direction = translationDirection(text: text, detectedLang: detectedLang)
-        let doCleanup = UserDefaults.standard.bool(forKey: "textCleanup")
+        let doCleanup = UserDefaults.standard.bool(forKey: SettingsKey.textCleanup.rawValue)
         let doTranslate = isEnabled
 
         Task {

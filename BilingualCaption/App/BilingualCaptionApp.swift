@@ -61,7 +61,7 @@ struct BilingualCaptionApp: App {
                                 RecordingCheckpoint.shared.clear()
                             }
                             // 说话人分离后端初始化（默认 speakerkit，pyannote 需用户明确选择才启动）
-                            let backend = UserDefaults.standard.string(forKey: "diarizationBackend") ?? "speakerkit"
+                            let backend = UserDefaults.standard.string(forKey: SettingsKey.diarizationBackend.rawValue) ?? "speakerkit"
                             if backend == "speakerkit" {
                                 SpeakerKitService.shared.prepare()
                             } else {

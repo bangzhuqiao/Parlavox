@@ -41,7 +41,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     /// 设置页的 vadThreshold 滑块是 0.3–0.7 的"灵敏度"，换算成均方能量阈值。
     /// 原来直接把 0.5 当能量阈值用 → 所有音频都被判成静音，句子被切成 0.8s 碎片。
     private var silenceEnergyThreshold: Float {
-        let v = UserDefaults.standard.double(forKey: "vadThreshold")
+        let v = UserDefaults.standard.double(forKey: SettingsKey.vadThreshold.rawValue)
         let rms: Double
         if v >= 0.05 { rms = 0.012 * pow(2.0, (min(v, 1.0) - 0.5) / 0.2) }  // 0.3→0.006, 0.5→0.012, 0.7→0.024
         else if v > 0 { return Float(v) }   // 旧版直接存的能量值
@@ -49,7 +49,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         return Float(rms * rms)
     }
     private var silenceSamplesNeeded: Int {
-        let ms = UserDefaults.standard.double(forKey: "silenceMs")
+        let ms = UserDefaults.standard.double(forKey: SettingsKey.silenceMs.rawValue)
         let base = max(300, ms > 0 ? ms : 800)
         // 英文会话强制更长静音窗：英文从句间停顿短，窗口太短 tiny/small 没有足够
         // 上下文，输出会丢标点（"英文标点很少"的主因之一）
@@ -347,7 +347,7 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     /// Whisper 识别普通话经常吐繁体字（"我們開會"），统一转成简体。
     static func normalizeChinese(_ text: String, language: String) -> String {
         guard language.hasPrefix("zh") || language.isEmpty,
-              !UserDefaults.standard.bool(forKey: "keepTraditionalChinese") else { return text }
+              !UserDefaults.standard.bool(forKey: SettingsKey.keepTraditionalChinese.rawValue) else { return text }
         return text.applyingTransform(StringTransform("Traditional-Simplified"), reverse: false) ?? text
     }
 

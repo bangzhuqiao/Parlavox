@@ -105,7 +105,7 @@ final class ASREngineManager: ObservableObject {
     // 下载 small 并自动升级；large 系列在设置页/状态栏手动下载。默认 large-v3_turbo
     // 意味着首次录音要下载 954MB——这是"一直加载模型"反复出现的根源
     private var configuredWhisperModelId: String {
-        UserDefaults.standard.string(forKey: "whisperModelId") ?? ModelAutoUpgrade.bundledModelId
+        UserDefaults.standard.string(forKey: SettingsKey.whisperModelId.rawValue) ?? ModelAutoUpgrade.bundledModelId
     }
 
     // MARK: - Sub-services

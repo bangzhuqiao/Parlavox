@@ -5,16 +5,16 @@ final class OllamaSettingsManager: ObservableObject {
     static let shared = OllamaSettingsManager()
 
     @Published var endpointURL: String {
-        didSet { UserDefaults.standard.set(endpointURL, forKey: "ollamaEndpointURL") }
+        didSet { UserDefaults.standard.set(endpointURL, forKey: SettingsKey.ollamaEndpointURL.rawValue) }
     }
     @Published var apiKey: String {
-        didSet { UserDefaults.standard.set(apiKey, forKey: "ollamaApiKey") }
+        didSet { UserDefaults.standard.set(apiKey, forKey: SettingsKey.ollamaApiKey.rawValue) }
     }
     @Published var selectedModel: String {
-        didSet { UserDefaults.standard.set(selectedModel, forKey: "ollamaSelectedModel") }
+        didSet { UserDefaults.standard.set(selectedModel, forKey: SettingsKey.ollamaSelectedModel.rawValue) }
     }
     @Published var disableThinking: Bool {
-        didSet { UserDefaults.standard.set(disableThinking, forKey: "ollamaDisableThinking") }
+        didSet { UserDefaults.standard.set(disableThinking, forKey: SettingsKey.ollamaDisableThinking.rawValue) }
     }
     @Published var availableModels: [OllamaModel] = []
     @Published var connectionStatus: ConnectionStatus = .unknown
@@ -55,12 +55,12 @@ final class OllamaSettingsManager: ObservableObject {
     }
 
     private init() {
-        endpointURL   = UserDefaults.standard.string(forKey: "ollamaEndpointURL")   ?? "http://localhost:11434"
-        apiKey        = UserDefaults.standard.string(forKey: "ollamaApiKey")         ?? ""
+        endpointURL   = UserDefaults.standard.string(forKey: SettingsKey.ollamaEndpointURL.rawValue)   ?? "http://localhost:11434"
+        apiKey        = UserDefaults.standard.string(forKey: SettingsKey.ollamaApiKey.rawValue)         ?? ""
         // 默认 4B：逐句短翻译不需要 9B 能力，4B 速度快一倍且 16GB 内存友好
         // 32GB+ 用户可在设置页切换到 9B 获得更高质量
-        selectedModel = UserDefaults.standard.string(forKey: "ollamaSelectedModel") ?? "qwen3:4b"
-        disableThinking = UserDefaults.standard.bool(forKey: "ollamaDisableThinking")
+        selectedModel = UserDefaults.standard.string(forKey: SettingsKey.ollamaSelectedModel.rawValue) ?? "qwen3:4b"
+        disableThinking = UserDefaults.standard.bool(forKey: SettingsKey.ollamaDisableThinking.rawValue)
     }
 
     var chatEndpoint: String { "\(endpointURL)/api/chat" }

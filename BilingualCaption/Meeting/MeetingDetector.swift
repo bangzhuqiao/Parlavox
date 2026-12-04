@@ -8,7 +8,7 @@ final class MeetingDetector: ObservableObject {
     @Published var detectedApp: String? = nil
     @Published var isMonitoring = false
     @Published var autoStartEnabled: Bool {
-        didSet { UserDefaults.standard.set(autoStartEnabled, forKey: "meetingAutoStart") }
+        didSet { UserDefaults.standard.set(autoStartEnabled, forKey: SettingsKey.meetingAutoStart.rawValue) }
     }
 
     private let meetingApps: [String: String] = [
@@ -29,7 +29,7 @@ final class MeetingDetector: ObservableObject {
     weak var captureManager: AudioCaptureManager?
 
     private init() {
-        autoStartEnabled = UserDefaults.standard.object(forKey: "meetingAutoStart") as? Bool ?? true
+        autoStartEnabled = UserDefaults.standard.object(forKey: SettingsKey.meetingAutoStart.rawValue) as? Bool ?? true
     }
 
     func startMonitoring() {

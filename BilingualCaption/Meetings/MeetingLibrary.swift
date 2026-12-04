@@ -17,7 +17,7 @@ final class MeetingLibrary: ObservableObject {
     /// 最近创建的会议 id：会议库视图据此自动选中（toast「查看」→ 直达新会议）
     @Published var lastCreatedMeetingId: UUID?
 
-    static let migrationFlag = "meetingMigrationV1Done"
+    static let migrationFlag = SettingsKey.meetingMigrationV1Done.rawValue
 
     private let baseDir: URL
     private let indexFile: URL

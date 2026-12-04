@@ -7,7 +7,7 @@ final class MeetingDetectorSettingsState: ObservableObject {
         }
     }
     init() {
-        autoStart = UserDefaults.standard.object(forKey: "meetingAutoStart") as? Bool ?? true
+        autoStart = UserDefaults.standard.object(forKey: SettingsKey.meetingAutoStart.rawValue) as? Bool ?? true
     }
 }
 

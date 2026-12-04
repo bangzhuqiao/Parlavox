@@ -301,7 +301,7 @@ struct ModelStatusBar: View {
                 let available = upgrade.isModelAvailable(m.id)
                 Button {
                     if available {
-                        UserDefaults.standard.set(m.id, forKey: "whisperModelId")
+                        UserDefaults.standard.set(m.id, forKey: SettingsKey.whisperModelId.rawValue)
                         asrManager.reloadWhisperForCurrentSettings()
                     } else {
                         // 未下载：先下载再切换，避免静默拉一个近 1GB 的下载却假装已切换
@@ -341,7 +341,7 @@ struct ModelStatusBar: View {
             Text("切换到 \(whisperDisplayName(pending)) 中…").font(.caption2).foregroundStyle(.secondary)
         } else if asrManager.whisperLoaded {
             // 已加载：显示实际模型名（loadedModelName 有值用真名，否则用配置值兜底）
-            let name = asrManager.loadedModelName ?? UserDefaults.standard.string(forKey: "whisperModelId") ?? "openai_whisper-tiny"
+            let name = asrManager.loadedModelName ?? UserDefaults.standard.string(forKey: SettingsKey.whisperModelId.rawValue) ?? "openai_whisper-tiny"
             Text(whisperDisplayName(name)).font(.caption2)
             // Small 后台静默下载：显示为小括号附注，不抢主显示区
             if monitor.isDownloading {

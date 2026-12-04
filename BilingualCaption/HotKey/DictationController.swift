@@ -49,7 +49,7 @@ final class DictationController: ObservableObject {
         recordingStartMs = Int64(Date().timeIntervalSince1970 * 1000)
         // 翻译听写固定说中文；普通听写跟随设置（dictationLocale），没设就跟系统首选语言
         let systemIsChinese = Locale.preferredLanguages.first?.hasPrefix("zh") ?? false
-        let plainLocale = UserDefaults.standard.string(forKey: "dictationLocale")
+        let plainLocale = UserDefaults.standard.string(forKey: SettingsKey.dictationLocale.rawValue)
             ?? (systemIsChinese ? "zh-CN" : "en-US")
         let locale = Locale(identifier: translateAfter ? "zh-CN" : plainLocale)
         let eng = SpeechAnalyzerEngine(locale: locale, channel: .local,

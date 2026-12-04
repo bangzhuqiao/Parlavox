@@ -22,9 +22,9 @@ final class DownloadMirrorManager {
     ]
 
     var selectedURL: String {
-        get { UserDefaults.standard.string(forKey: "hfMirrorURL") ?? "https://hf-mirror.com" }
+        get { UserDefaults.standard.string(forKey: SettingsKey.hfMirrorURL.rawValue) ?? "https://hf-mirror.com" }
         set {
-            UserDefaults.standard.set(newValue, forKey: "hfMirrorURL")
+            UserDefaults.standard.set(newValue, forKey: SettingsKey.hfMirrorURL.rawValue)
             apply(newValue)
         }
     }
@@ -102,7 +102,7 @@ final class ModelAutoUpgrade: ObservableObject {
                     download: true
                 )
                 _ = try await WhisperKit(config)
-                UserDefaults.standard.set(modelId, forKey: "whisperModelId")
+                UserDefaults.standard.set(modelId, forKey: SettingsKey.whisperModelId.rawValue)
                 NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
             } catch {
                 NSLog("⚠️ 模型 \(modelId) 下载失败: \(error.localizedDescription)")
@@ -136,7 +136,7 @@ final class ModelAutoUpgrade: ObservableObject {
             await MainActor.run {
                 self.smallState = .downloaded
                 // 下载完成 → 设为默认模型 → 通知热加载
-                UserDefaults.standard.set(self.smallModelId, forKey: "whisperModelId")
+                UserDefaults.standard.set(self.smallModelId, forKey: SettingsKey.whisperModelId.rawValue)
                 NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
             }
         } catch {

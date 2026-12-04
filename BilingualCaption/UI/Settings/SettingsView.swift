@@ -74,8 +74,8 @@ final class RecognitionSettingsState: ObservableObject {
     @Published var echoCancellation: Bool
     init() {
         // 没设置过时默认开，和 ASREngineManager 的默认值保持一致
-        speakerIdentification = UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
-        echoCancellation = UserDefaults.standard.bool(forKey: "echoCancellation")
+        speakerIdentification = UserDefaults.standard.object(forKey: SettingsKey.speakerIdentification.rawValue) as? Bool ?? true
+        echoCancellation = UserDefaults.standard.bool(forKey: SettingsKey.echoCancellation.rawValue)
     }
 }
 
@@ -116,7 +116,7 @@ struct RecognitionSettingsView: View {
 
     private func isCached(_ modelId: String) -> Bool {
         // 1. 先查 UserDefaults 记录（已下载过的，快速返回）
-        let saved = UserDefaults.standard.stringArray(forKey: "downloadedWhisperModels") ?? []
+        let saved = UserDefaults.standard.stringArray(forKey: SettingsKey.downloadedWhisperModels.rawValue) ?? []
         if saved.contains(modelId) { return true }
 
         // 2. 检查实际文件是否存在（Documents/huggingface/models/argmaxinc/whisperkit-coreml/{modelId}/）
@@ -130,7 +130,7 @@ struct RecognitionSettingsView: View {
         if hasEncoder {
             // 记录到 UserDefaults 避免重复扫描
             var list = saved; list.append(modelId)
-            UserDefaults.standard.set(list, forKey: "downloadedWhisperModels")
+            UserDefaults.standard.set(list, forKey: SettingsKey.downloadedWhisperModels.rawValue)
         }
         return hasEncoder
     }
@@ -185,9 +185,9 @@ final class TranslationSettingsState: ObservableObject {
     @Published var direction  = "en→zh"
     @Published var isTesting  = false
     @Published var textCleanup: Bool {
-        didSet { UserDefaults.standard.set(textCleanup, forKey: "textCleanup") }
+        didSet { UserDefaults.standard.set(textCleanup, forKey: SettingsKey.textCleanup.rawValue) }
     }
-    init() { textCleanup = UserDefaults.standard.bool(forKey: "textCleanup") }
+    init() { textCleanup = UserDefaults.standard.bool(forKey: SettingsKey.textCleanup.rawValue) }
 
     func runTest() async {
         guard !testInput.isEmpty else { return }
@@ -385,12 +385,12 @@ final class VADSettingsState: ObservableObject {
     }
 
     func save() {
-        UserDefaults.standard.set(vadThreshold, forKey: "vadThreshold")
-        UserDefaults.standard.set(minSpeechMs, forKey: "minSpeechMs")
-        UserDefaults.standard.set(silenceMs, forKey: "silenceMs")
-        UserDefaults.standard.set(maxSpeechSec, forKey: "maxSpeechSec")
-        UserDefaults.standard.set(speechPaddingMs, forKey: "speechPaddingMs")
-        UserDefaults.standard.set(confidenceFilter, forKey: "confidenceFilter")
+        UserDefaults.standard.set(vadThreshold, forKey: SettingsKey.vadThreshold.rawValue)
+        UserDefaults.standard.set(minSpeechMs, forKey: SettingsKey.minSpeechMs.rawValue)
+        UserDefaults.standard.set(silenceMs, forKey: SettingsKey.silenceMs.rawValue)
+        UserDefaults.standard.set(maxSpeechSec, forKey: SettingsKey.maxSpeechSec.rawValue)
+        UserDefaults.standard.set(speechPaddingMs, forKey: SettingsKey.speechPaddingMs.rawValue)
+        UserDefaults.standard.set(confidenceFilter, forKey: SettingsKey.confidenceFilter.rawValue)
     }
 }
 
@@ -484,9 +484,9 @@ final class PrivacySettingsState: ObservableObject {
     }
 
     init() {
-        let days = UserDefaults.standard.integer(forKey: "audioRetentionDays")
+        let days = UserDefaults.standard.integer(forKey: SettingsKey.audioRetentionDays.rawValue)
         audioRetentionDays = days == 0 ? 30 : days
-        dataRetention = UserDefaults.standard.bool(forKey: "dataRetention")
+        dataRetention = UserDefaults.standard.bool(forKey: SettingsKey.dataRetention.rawValue)
         calcStorage()
     }
 
@@ -527,7 +527,7 @@ struct PrivacySettingsView: View {
                             Text("永久").tag(0)
                         }.pickerStyle(.menu).frame(width: 100)
                             .onChange(of: state.audioRetentionDays) { _, v in
-                                UserDefaults.standard.set(v, forKey: "audioRetentionDays")
+                                UserDefaults.standard.set(v, forKey: SettingsKey.audioRetentionDays.rawValue)
                             }
                     }
                     Divider()
@@ -841,7 +841,7 @@ struct WhisperModelRow: View {
                 .controlSize(.small)
             } else if !isActive {
                 Button("设为默认") {
-                    UserDefaults.standard.set(model.id, forKey: "whisperModelId")
+                    UserDefaults.standard.set(model.id, forKey: SettingsKey.whisperModelId.rawValue)
                     // 立即热加载，不等下次录音
                     NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
                 }
@@ -885,7 +885,7 @@ struct WhisperModelRow: View {
                     rowState.isCachedLocal = true
                     rowState.isDownloading = false
                     // 自动设为默认 + 立即热加载（正在录音会即刻接管，不用等下次录音）
-                    UserDefaults.standard.set(model.id, forKey: "whisperModelId")
+                    UserDefaults.standard.set(model.id, forKey: SettingsKey.whisperModelId.rawValue)
                     NotificationCenter.default.post(name: .whisperModelUpgraded, object: nil)
                 }
             } catch {

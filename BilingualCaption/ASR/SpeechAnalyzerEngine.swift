@@ -16,7 +16,7 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
     private(set) var isRunning = false
     private var taskStartDate = Date()
 
-    private var maxSpeechSec: Double { let v = UserDefaults.standard.double(forKey: "maxSpeechSec"); return v > 0 ? v : 30 }
+    private var maxSpeechSec: Double { let v = UserDefaults.standard.double(forKey: SettingsKey.maxSpeechSec.rawValue); return v > 0 ? v : 30 }
     private var restartWorkItem: DispatchWorkItem?
     private var finalDeliveredAfterStop = false
 

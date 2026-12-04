@@ -26,7 +26,7 @@ final class SpeakerTracker {
 
     private var pauseThresholdMs: Int64 { Int64(SettingsManager.shared.speakerPauseMs) }
     private var identificationEnabled: Bool {
-        UserDefaults.standard.object(forKey: "speakerIdentification") as? Bool ?? true
+        UserDefaults.standard.object(forKey: SettingsKey.speakerIdentification.rawValue) as? Bool ?? true
     }
 
     // MARK: - Lifecycle

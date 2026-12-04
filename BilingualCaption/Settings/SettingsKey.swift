@@ -1,0 +1,49 @@
+import Foundation
+
+/// 所有 UserDefaults key 的单一来源——新增配置项必须在此注册。
+enum SettingsKey: String {
+    // MARK: - ASR / Whisper
+    case whisperModelId          = "whisperModelId"
+    case downloadedWhisperModels = "downloadedWhisperModels"
+    case minSpeechMs             = "minSpeechMs"
+    case maxSpeechSec            = "maxSpeechSec"
+    case silenceMs               = "silenceMs"
+    case speechPaddingMs         = "speechPaddingMs"
+    case vadThreshold            = "vadThreshold"
+    case confidenceFilter        = "confidenceFilter"
+    case textCleanup             = "textCleanup"
+    case keepTraditionalChinese  = "keepTraditionalChinese"
+    case echoCancellation        = "echoCancellation"
+
+    // MARK: - Translation / Ollama
+    case ollamaEndpointURL       = "ollamaEndpointURL"
+    case ollamaSelectedModel     = "ollamaSelectedModel"
+    case ollamaApiKey            = "ollamaApiKey"
+    case ollamaDisableThinking   = "ollamaDisableThinking"
+
+    // MARK: - Diarization
+    case diarizationBackend      = "diarizationBackend"
+    case speakerIdentification   = "speakerIdentification"
+    case speakerPauseMs          = "speakerPauseMs"
+
+    // MARK: - Data / Privacy
+    case dataMode                = "dataMode"
+    case dataRetention           = "dataRetention"
+    case audioRetentionDays      = "audioRetentionDays"
+    case strictOffline           = "strict_offline"
+
+    // MARK: - UI / Panel
+    case panelOpacity            = "panelOpacity"
+    case dictationLocale         = "dictationLocale"
+    case customDictionary        = "customDictionary"
+
+    // MARK: - Automation
+    case meetingAutoStart        = "meetingAutoStart"
+
+    // MARK: - Download
+    case hfMirrorURL             = "hfMirrorURL"
+
+    // MARK: - Migration / Onboarding（一次性标记，永久保留）
+    case meetingMigrationV1Done  = "meetingMigrationV1Done"
+    case onboardingCompleted     = "onboardingCompleted"
+}

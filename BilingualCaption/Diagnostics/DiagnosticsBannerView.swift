@@ -163,7 +163,7 @@ final class WhisperDownloadMonitor: ObservableObject {
     /// 当前监控的模型（自动升级下载 small、状态栏下载大模型时，下载目标≠设置里的当前模型，
     /// 必须从调用方传入，不能从设置回读）
     var monitoredModelId: String =
-        UserDefaults.standard.string(forKey: "whisperModelId") ?? ModelAutoUpgrade.bundledModelId
+        UserDefaults.standard.string(forKey: SettingsKey.whisperModelId.rawValue) ?? ModelAutoUpgrade.bundledModelId
     /// 预期大小跟着 monitoredModelId 走
     private var expectedTotal: Int64 { modelSizes[monitoredModelId] ?? 632_000_000 }
 

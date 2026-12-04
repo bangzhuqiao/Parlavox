@@ -13,7 +13,7 @@ class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func cleanupOldAudio() {
-        let days = UserDefaults.standard.integer(forKey: "audioRetentionDays")
+        let days = UserDefaults.standard.integer(forKey: SettingsKey.audioRetentionDays.rawValue)
         guard days > 0 else { return }  // 0 or unset = keep forever
         let sessionsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
             .appendingPathComponent("BilingualCaption/sessions")

@@ -5,7 +5,7 @@ final class DictionaryManager: ObservableObject {
 
     @Published var customWords: [String] = [] {
         didSet {
-            UserDefaults.standard.set(customWords, forKey: "customDictionary")
+            UserDefaults.standard.set(customWords, forKey: SettingsKey.customDictionary.rawValue)
             NotificationCenter.default.post(name: .customDictionaryChanged, object: nil)
         }
     }
@@ -20,7 +20,7 @@ final class DictionaryManager: ObservableObject {
     var allWords: [String] { Array(Set(presetWords + customWords)).sorted() }
 
     private init() {
-        customWords = UserDefaults.standard.stringArray(forKey: "customDictionary") ?? []
+        customWords = UserDefaults.standard.stringArray(forKey: SettingsKey.customDictionary.rawValue) ?? []
     }
 
     func addWord(_ word: String) {
