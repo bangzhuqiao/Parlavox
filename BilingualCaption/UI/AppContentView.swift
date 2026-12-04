@@ -185,7 +185,7 @@ struct RecordingControlBar: View {
     private func modeTint(_ mode: MeetingMode) -> Color {
         switch mode {
         case .chinese:   return Color(red: 0.22, green: 0.33, blue: 0.75)  // 钴蓝 Cobalt
-        case .bilingual: return Color(red: 0.68, green: 0.16, blue: 0.30)  // 茜红 Alizarin
+        case .bilingual: return Color(red: 0.78, green: 0.52, blue: 0.12)  // 琥珀 Amber
         case .english:   return Color(red: 0.15, green: 0.50, blue: 0.38)  // 翡翠 Viridian
         }
     }
