@@ -202,6 +202,8 @@ final class MeetingListPanelState: ObservableObject {
     @Published var showEmptyTrashAlert = false
     @Published var searchQuery = ""
     @Published var searchResults: [SearchResultGroup] = []
+    /// 防抖任务句柄：新按键取消上一次未执行的搜索，避免逐键全量扫描
+    var searchTask: Task<Void, Never>? = nil
     var isSearchActive: Bool { !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 }
 
@@ -261,9 +263,11 @@ struct MeetingListPanel: View {
             .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10).padding(.bottom, 6)
             .onChange(of: panelState.searchQuery) { _, query in
-                // 300ms 防抖
-                Task {
+                // 300ms 防抖：取消上一次未执行的搜索，快速输入只触发最后一次全量扫描
+                panelState.searchTask?.cancel()
+                panelState.searchTask = Task {
                     try? await Task.sleep(nanoseconds: 300_000_000)
+                    guard !Task.isCancelled else { return }
                     await MainActor.run {
                         panelState.searchResults = library.search(query: query)
                     }
@@ -535,8 +539,10 @@ final class MeetingDetailState: ObservableObject {
     @Published var noteDirty = false
     @Published var copied = false
     @Published var showSpeakerKitNotReady = false
-    /// 搜索跳转目标段索引，转写/校正版视图在 onAppear 消费后置 nil
+    /// 搜索跳转目标段索引，编辑器滚动消费后经 onJumpHandled 回调置 nil
     @Published var pendingJumpIndex: Int? = nil
+    /// 跳转代次：重复点击同一段索引时 onChange 对同值不触发，用自增代次保证每次必触发
+    @Published var jumpNonce: Int = 0
 }
 
 struct MeetingDetailPanel: View {
@@ -687,12 +693,16 @@ struct MeetingDetailView: View {
             case .transcript:
                 MeetingTranscriptEditorView(meeting: meeting, library: library,
                                            viewMode: s.transcriptViewMode,
-                                           jumpToIndex: s.pendingJumpIndex)
+                                           jumpToIndex: s.pendingJumpIndex,
+                                           jumpNonce: s.jumpNonce,
+                                           onJumpHandled: { s.pendingJumpIndex = nil })
                     // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
                     .id(meeting.speakerCalibrated)
             case .corrected:
                 MeetingCorrectedView(meeting: meeting, library: library,
-                                    jumpToIndex: s.pendingJumpIndex)
+                                    jumpToIndex: s.pendingJumpIndex,
+                                    jumpNonce: s.jumpNonce,
+                                    onJumpHandled: { s.pendingJumpIndex = nil })
             case .note:
                 noteTab
             case .summary:
@@ -736,21 +746,32 @@ struct MeetingDetailView: View {
             s.title = meeting.title
             s.noteBody = library.loadUserNote(meetingId: meeting.id)
             s.noteDirty = false
-            // C2: 在 onAppear 消费跳转意图（.id(meeting.id) 重建时 onChange 会丢）
-            if let tab = jumpTab {
-                s.activeTab = tab
-                s.pendingJumpIndex = jumpSegmentIndex
+            // C2: 跨会议跳转时视图经 .id 重建，在 onAppear 消费（onChange 对新建视图初始值不触发）
+            if jumpTab != nil {
+                consumeJumpIntent()
             } else {
                 s.activeTab = meeting.hasTranscript ? .transcript : (meeting.hasUserNote ? .note : .transcript)
             }
-            onJumpConsumed?()   // 置 nil，保证同会议重复点击可再触发
         }
+        // 同会议内点击搜索命中：视图不重建、onAppear 不触发，必须在此消费（修复同会议/同 Tab 跳转无效）
+        .onChange(of: jumpTab) { _, _ in consumeJumpIntent() }
         .onDisappear { saveNoteIfNeeded() }
         .alert("SpeakerKit 未就绪", isPresented: $s.showSpeakerKitNotReady) {
             Button("知道了", role: .cancel) {}
         } message: {
             Text("声纹模型正在加载，就绪后请再点一次「重试回填」。可在设置页查看加载状态。")
         }
+    }
+
+    /// 消费搜索跳转意图：切 Tab + 记录目标段 + 代次自增（同段重复点击也能再触发），最后回调置 nil。
+    /// 跳转一律落到「逐段」模式：滚动锚点与原始段索引一致，「按发言人」合并视图下索引空间不同。
+    private func consumeJumpIntent() {
+        guard let tab = jumpTab else { return }
+        s.activeTab = tab
+        if tab == .transcript { s.transcriptViewMode = .segments }
+        s.pendingJumpIndex = jumpSegmentIndex
+        s.jumpNonce += 1
+        onJumpConsumed?()   // 置 nil，保证同会议重复点击可再触发
     }
 
     // 手记 Tab：纯文本 Markdown，自动保存
@@ -985,18 +1006,39 @@ struct MeetingTranscriptEditorView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
     var viewMode: MeetingDetailState.TranscriptViewMode = .segments
-    var jumpToIndex: Int? = nil   // C1 下传的搜索跳转目标段索引
+    var jumpToIndex: Int? = nil        // C1 下传的搜索跳转目标段索引
+    var jumpNonce: Int = 0             // 跳转代次：值变化即触发滚动（同段重复点击也能再跳）
+    var onJumpHandled: (() -> Void)? = nil   // 滚动消费后回调，置 nil 防切 Tab 回来重复跳
     @StateObject private var editorState: MeetingTranscriptEditorState
 
     init(meeting: Meeting, library: MeetingLibrary,
          viewMode: MeetingDetailState.TranscriptViewMode = .segments,
-         jumpToIndex: Int? = nil) {
+         jumpToIndex: Int? = nil,
+         jumpNonce: Int = 0,
+         onJumpHandled: (() -> Void)? = nil) {
         self.meeting = meeting
         self.library = library
         self.viewMode = viewMode
         self.jumpToIndex = jumpToIndex
+        self.jumpNonce = jumpNonce
+        self.onJumpHandled = onJumpHandled
         _editorState = StateObject(wrappedValue: MeetingTranscriptEditorState(
             segments: MeetingLibrary.shared.loadTranscript(meetingId: meeting.id)))
+    }
+
+    /// 搜索跳转：滚动到命中段并短暂高亮。仅「逐段」模式的锚点与原始段索引一致，
+    /// 详情层消费意图时已把 transcriptViewMode 切回 .segments。
+    private func performJump(_ proxy: ScrollViewProxy) {
+        guard let idx = jumpToIndex, editorState.segments.indices.contains(idx) else { return }
+        onJumpHandled?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            withAnimation { proxy.scrollTo(idx, anchor: .center) }
+            editorState.highlightedIndex = idx
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await MainActor.run { editorState.highlightedIndex = nil }
+            }
+        }
     }
 
     // 视图层派生：按发言人模式合并显示，不写盘
@@ -1053,17 +1095,9 @@ struct MeetingTranscriptEditorView: View {
                 .padding(16)
             }
         }
-        .onAppear {
-            guard let idx = jumpToIndex else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                withAnimation { proxy.scrollTo(idx, anchor: .center) }
-                editorState.highlightedIndex = idx
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await MainActor.run { editorState.highlightedIndex = nil }
-                }
-            }
-        }
+        .onAppear { performJump(proxy) }
+        // 视图已存在时的再次跳转（同会议/同 Tab）：onAppear 不触发，靠代次变化驱动
+        .onChange(of: jumpNonce) { _, _ in performJump(proxy) }
         } // ScrollViewReader
     }
 }
@@ -1075,8 +1109,24 @@ struct MeetingTranscriptEditorView: View {
 struct MeetingCorrectedView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
-    var jumpToIndex: Int? = nil   // C4: 搜索跳转目标段索引
+    var jumpToIndex: Int? = nil        // C4: 搜索跳转目标段索引
+    var jumpNonce: Int = 0             // 跳转代次：值变化即触发滚动（同段重复点击也能再跳）
+    var onJumpHandled: (() -> Void)? = nil   // 滚动消费后回调，置 nil 防切 Tab 回来重复跳
     @StateObject private var s = MeetingCorrectedViewState()
+
+    /// 搜索跳转：滚动到命中段并短暂高亮，消费后回调置 nil
+    private func performJump(_ proxy: ScrollViewProxy) {
+        guard let idx = jumpToIndex, let segs = s.segments, segs.indices.contains(idx) else { return }
+        onJumpHandled?()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+            withAnimation { proxy.scrollTo(idx, anchor: .center) }
+            s.highlightedIndex = idx
+            Task {
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                await MainActor.run { s.highlightedIndex = nil }
+            }
+        }
+    }
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -1134,16 +1184,10 @@ struct MeetingCorrectedView: View {
         }
         .onAppear {
             reloadCorrected()
-            guard let idx = jumpToIndex else { return }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
-                withAnimation { proxy.scrollTo(idx, anchor: .center) }
-                s.highlightedIndex = idx
-                Task {
-                    try? await Task.sleep(nanoseconds: 1_500_000_000)
-                    await MainActor.run { s.highlightedIndex = nil }
-                }
-            }
+            performJump(proxy)
         }
+        // 视图已存在时的再次跳转（同会议/同 Tab）：onAppear 不触发，靠代次变化驱动
+        .onChange(of: jumpNonce) { _, _ in performJump(proxy) }
         .onChange(of: meeting.hasCorrected) { _, _ in reloadCorrected() }
         } // ScrollViewReader
     }
