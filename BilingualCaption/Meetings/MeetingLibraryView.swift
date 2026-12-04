@@ -367,12 +367,16 @@ final class MeetingDetailState: ObservableObject {
         case summary    = "总结"
         case audio      = "音频"
     }
+    enum TranscriptViewMode: String, CaseIterable {
+        case segments  = "逐段"
+        case bySpeaker = "按发言人"
+    }
     @Published var activeTab: Tab = .transcript
+    @Published var transcriptViewMode: TranscriptViewMode = .segments
     @Published var title = ""
     @Published var noteBody = ""
     @Published var noteDirty = false
     @Published var copied = false
-    @Published var showOverwriteConfirm = false
 }
 
 struct MeetingDetailPanel: View {
@@ -443,6 +447,17 @@ struct MeetingDetailView: View {
                         .background(Capsule().fill(Color.orange.opacity(0.15)))
                         .foregroundColor(.orange)
                         .help("说话人标签来自停顿启发式；声纹回填后自动转为真实分人")
+                    // 有音频：可重试声纹回填
+                    if meeting.hasAudio {
+                        Button("重试回填") { library.retryDiarization(meetingId: meeting.id) }
+                            .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                            .help("重新运行声纹分离，更新说话人标签")
+                    } else {
+                        // 无音频（文件转写等）：无回填路径，提供手动消除
+                        Button("不再提示") { library.dismissCalibrationBadge(meetingId: meeting.id) }
+                            .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                            .help("此会议无音频，无法运行声纹回填，手动消除提示")
+                    }
                 }
                 if meeting.isDeleted {
                     Text("·")
@@ -467,7 +482,24 @@ struct MeetingDetailView: View {
 
             switch s.activeTab {
             case .transcript:
-                MeetingTranscriptEditorView(meeting: meeting, library: library)
+                VStack(spacing: 0) {
+                    // 视图模式切换（纯显示层派生，不落盘）
+                    HStack {
+                        Picker("", selection: $s.transcriptViewMode) {
+                            ForEach(MeetingDetailState.TranscriptViewMode.allCases, id: \.self) {
+                                Text($0.rawValue).tag($0)
+                            }
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 160)
+                        .help("「逐段」保留原始分段；「按发言人」连续同一说话人合并显示（不修改数据）")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 6)
+                    Divider()
+                    MeetingTranscriptEditorView(meeting: meeting, library: library,
+                                               viewMode: s.transcriptViewMode)
+                }
             case .note:
                 noteTab
             case .summary:
@@ -505,27 +537,7 @@ struct MeetingDetailView: View {
                     } label: { Label("移动到", systemImage: "folder") }
                 }
 
-                // 按发言人整理：连续同一说话人合并成整段（一人一段）。
-                // 声纹回填后整理即为真实分人版本。
-                Menu {
-                    Button("生成副本会议（保留原件）") {
-                        _ = library.organizeBySpeaker(meetingId: meeting.id, overwrite: false)
-                    }
-                    Button("覆盖当前转写…") { s.showOverwriteConfirm = true }
-                } label: {
-                    Label("按发言人整理", systemImage: "person.2.square.stack")
-                }
-                .disabled(!meeting.hasTranscript)
-                .help("把连续同一说话人的内容合并成整段；声纹回填后效果最佳")
             }
-        }
-        .alert("覆盖当前转写？", isPresented: $s.showOverwriteConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("覆盖", role: .destructive) {
-                _ = library.organizeBySpeaker(meetingId: meeting.id, overwrite: true)
-            }
-        } message: {
-            Text("转写内容将被按发言人合并后的版本替换，此操作不可撤销。")
         }
         .onAppear {
             s.title = meeting.title
@@ -767,13 +779,21 @@ struct MeetingAudioTab: View {
 struct MeetingTranscriptEditorView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
+    var viewMode: MeetingDetailState.TranscriptViewMode = .segments
     @StateObject private var editorState: MeetingTranscriptEditorState
 
-    init(meeting: Meeting, library: MeetingLibrary) {
+    init(meeting: Meeting, library: MeetingLibrary,
+         viewMode: MeetingDetailState.TranscriptViewMode = .segments) {
         self.meeting = meeting
         self.library = library
+        self.viewMode = viewMode
         _editorState = StateObject(wrappedValue: MeetingTranscriptEditorState(
             segments: MeetingLibrary.shared.loadTranscript(meetingId: meeting.id)))
+    }
+
+    // 视图层派生：按发言人模式合并显示，不写盘
+    private var displaySegments: [NoteSegment] {
+        viewMode == .bySpeaker ? editorState.segments.mergedBySpeaker() : editorState.segments
     }
 
     var body: some View {
@@ -785,6 +805,27 @@ struct MeetingTranscriptEditorView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .padding(.top, 60)
+            } else if viewMode == .bySpeaker {
+                // 按发言人视图：只读展示合并结果，不可逐段编辑
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(Array(displaySegments.enumerated()), id: \.offset) { _, seg in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack(spacing: 6) {
+                                Text(seg.speaker).font(.caption.bold()).foregroundColor(.secondary)
+                                Text(seg.displayTimestamp).font(.caption2).foregroundStyle(.tertiary)
+                            }
+                            Text(seg.originalText).font(.body)
+                            if let t = seg.translatedText, !t.isEmpty {
+                                Text(t).font(.body).foregroundColor(.secondary)
+                            }
+                        }
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+                    }
+                    Color.clear.frame(height: 20)
+                }
+                .padding(16)
             } else {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(editorState.segments.indices, id: \.self) { i in

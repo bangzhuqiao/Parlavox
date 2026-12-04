@@ -265,32 +265,20 @@ final class MeetingLibrary: ObservableObject {
 
     /// 按发言人整理：连续同说话人合并成整段。overwrite=false 生成副本会议，原件保留。
     @discardableResult
-    func organizeBySpeaker(meetingId: UUID, overwrite: Bool) -> Meeting? {
-        guard let source = meeting(id: meetingId) else { return nil }
-        let merged = loadTranscript(meetingId: meetingId).mergedBySpeaker()
-        guard !merged.isEmpty else { return nil }
-        if overwrite {
-            saveTranscript(meetingId: meetingId, segments: merged)
-            return meeting(id: meetingId)
+    /// 文件转写等无音频回填路径的会议：手动消除「待校准」徽章。
+    func dismissCalibrationBadge(meetingId: UUID) {
+        markSpeakerCalibrated(meetingId)
+    }
+
+    /// 有音频的会议：重新触发声纹回填（SpeakerKit）。
+    func retryDiarization(meetingId: UUID) {
+        guard let m = meeting(id: meetingId), m.hasAudio else { return }
+        let path = audioURL(m).path
+        guard FileManager.default.fileExists(atPath: path) else {
+            NSLog("[Parlavox] retryDiarization: 音频文件不存在 %@", path)
+            return
         }
-        var copy = Meeting(
-            dirName: "",
-            title: "\(source.title)（按发言人整理）",
-            date: source.date,
-            durationSeconds: source.durationSeconds,
-            languageMode: source.languageMode,
-            folderId: source.folderId,
-            tags: source.tags,
-            hasTranscript: true,
-            speakerCalibrated: source.speakerCalibrated,
-            source: source.source,
-            segmentCount: merged.count
-        )
-        copy.dirName = makeDirName(date: copy.date, id: copy.id)
-        writeBundle(copy, transcript: merged)
-        meetings.insert(copy, at: 0)
-        saveIndex()
-        return copy
+        SpeakerKitService.shared.diarize(audioPath: path)
     }
 
     // MARK: - 总结
