@@ -635,7 +635,11 @@ struct MeetingRowButton: View {
                 } else {
                     Button("恢复") { library.restoreMeeting(meeting.id) }
                     Divider()
-                    Button("永久删除", role: .destructive) { library.permanentlyDeleteMeeting(meeting.id) }
+                    // ⑨：单条永久删除也路由进同一个 alert（历史遗漏，补齐）
+                    Button("永久删除…", role: .destructive) {
+                        state.pendingPermanentDeleteIds = [meeting.id]
+                        state.showBatchPermanentDeleteAlert = true
+                    }
                 }
             } else {
                 if n == 1 {

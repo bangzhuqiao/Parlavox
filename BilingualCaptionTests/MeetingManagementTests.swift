@@ -167,7 +167,7 @@ struct DragPayloadTests {
     }
 
     private func parsePayload(_ s: String) -> [UUID] {
-        s.split(separator: ",").compactMap { UUID($0.trimmingCharacters(in: .whitespaces)) }
+        s.split(separator: ",").compactMap { UUID(uuidString: String($0).trimmingCharacters(in: .whitespaces)) }
     }
 
     @Test("单选拖动：payload 含 1 个 id")
