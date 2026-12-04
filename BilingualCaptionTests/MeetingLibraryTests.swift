@@ -206,3 +206,64 @@ struct MigrationIdempotencyTests {
         #expect(migrated.count == 5)
     }
 }
+
+// MARK: - 防抖单槽覆盖回归测试（逻辑层 mirror）
+
+/// 验证：切会议时旧 pending 必须先 flush，不能被新会议覆盖丢弃。
+@Suite("防抖单槽安全")
+struct DebounceSlotTests {
+
+    // Mirror 防抖逻辑：单槽 + 切会议时先 flush
+    private class DebounceSlot {
+        var pending: (id: UUID, value: String)?
+        var flushed: [(id: UUID, value: String)] = []
+
+        func save(id: UUID, value: String) {
+            if let p = pending, p.id != id { flush() } // 切会议先 flush
+            pending = (id, value)
+        }
+
+        func flush() {
+            guard let p = pending else { return }
+            flushed.append(p)
+            pending = nil
+        }
+    }
+
+    @Test("切会议时旧 pending 立即落盘，不被覆盖")
+    func switchMeetingFlushesOld() {
+        let slot = DebounceSlot()
+        let a = UUID(), b = UUID()
+
+        slot.save(id: a, value: "A的编辑")  // t=0s 编辑会议 A
+        slot.save(id: b, value: "B的编辑")  // t=0.5s 切到会议 B（< 防抖 1s）
+
+        // A 应该已被 flush，B 还在 pending
+        #expect(slot.flushed.count == 1)
+        #expect(slot.flushed[0].id == a)
+        #expect(slot.flushed[0].value == "A的编辑")
+        #expect(slot.pending?.id == b)
+    }
+
+    @Test("同一会议连续编辑只保留最新值")
+    func sameMeetingKeepsLatest() {
+        let slot = DebounceSlot()
+        let id = UUID()
+
+        slot.save(id: id, value: "第一次")
+        slot.save(id: id, value: "第二次")
+        slot.save(id: id, value: "第三次")
+
+        #expect(slot.flushed.isEmpty)        // 未切会议，不触发 flush
+        #expect(slot.pending?.value == "第三次")
+    }
+
+    @Test("flush 后 pending 清空")
+    func flushClearsPending() {
+        let slot = DebounceSlot()
+        slot.save(id: UUID(), value: "数据")
+        slot.flush()
+        #expect(slot.pending == nil)
+        #expect(slot.flushed.count == 1)
+    }
+}

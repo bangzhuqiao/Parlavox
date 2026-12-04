@@ -204,7 +204,8 @@ final class MeetingLibrary: ObservableObject {
         // 内存态立即更新，UI 读到的永远是最新值
         meetings[idx].hasTranscript = !segments.isEmpty
         meetings[idx].segmentCount = segments.count
-        // 记录 pending，重置计时器
+        // 切会议时先 flush 旧会议，防止单槽覆盖导致旧会议编辑丢失
+        if let p = pendingTranscript, p.meetingId != meetingId { flushTranscriptNow() }
         pendingTranscript = (meetingId, segments)
         transcriptDebounce?.cancel()
         transcriptDebounce = Task { [weak self] in
@@ -229,6 +230,7 @@ final class MeetingLibrary: ObservableObject {
     func saveUserNoteDebounced(meetingId: UUID, text: String) {
         guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
         meetings[idx].hasUserNote = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if let p = pendingNote, p.meetingId != meetingId { flushUserNoteNow() }
         pendingNote = (meetingId, text)
         noteDebounce?.cancel()
         noteDebounce = Task { [weak self] in
