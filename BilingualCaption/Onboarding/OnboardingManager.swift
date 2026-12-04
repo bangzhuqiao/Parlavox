@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Winson Qiao
+
 import Foundation
 import AVFoundation
 import Speech

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Winson Qiao
+
 import Foundation
 
 /// 每5分钟将录音中的 segments 写盘，防止App崩溃导致长会议内容丢失。

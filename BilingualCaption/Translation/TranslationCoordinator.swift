@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Winson Qiao
+
 import Foundation
 
 /// 翻译协调器：封装翻译方向判断、cleanup 与翻译的并发 dispatch。

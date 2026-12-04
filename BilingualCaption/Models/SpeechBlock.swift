@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Winson Qiao
+
 import Foundation
 
 /// 讲话块：连续同一说话人的若干 ASR 段在**显示层**的合并单元。

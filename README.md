@@ -55,4 +55,4 @@ This software is provided **AS IS**, without warranty of any kind, express or im
 
 In no event shall the author or copyright holder be liable for any claim, damages, or other liability — including but not limited to data loss, business interruption, or device failure — arising from the use of or inability to use this software.
 
-Third-party models, frameworks, and libraries integrated in this project (including but not limited to WhisperKit, SpeakerKit, CoreML, and Ollama) are the property of their respective owners and are subject to their own licenses.
+Third-party models, frameworks, and libraries integrated in this project (including but not limited to WhisperKit, SpeakerKit, CoreML, and Ollama) are the property of their respective owners and are subject to their own licenses. See [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md) for full attribution.

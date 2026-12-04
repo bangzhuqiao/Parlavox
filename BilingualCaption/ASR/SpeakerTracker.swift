@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) 2026 Winson Qiao
+
 import Foundation
 
 /// 说话人追踪：管理 partial/final 段插入、换人判断、diarization 结果回填。
