@@ -1158,9 +1158,6 @@ struct MeetingTranscriptEditorView: View {
         }
     }
 
-    // 逐段模式：原始段数组（编辑）
-    private var displaySegments: [NoteSegment] { editorState.segments }
-
     // C3: 按发言人模式 — 先映射显示名再单次合并，不写盘
     private var bySpeakerBlocks: [NoteSegment] {
         editorState.segments.map { seg -> NoteSegment in
