@@ -36,22 +36,26 @@ struct BilingualCaptionApp: App {
                             Task { await asrManager.preloadWhisper() }
                             // 后台静默下载 Small 模型（若未下载），仅在 tiny 已就绪后才启动
                             Task { ModelAutoUpgrade.shared.startIfNeeded() }
+                            // 旧笔记/录音 → 会议聚合根 bundle 的一次性迁移（幂等，原件保留）
+                            Task { MeetingLibrary.shared.migrateLegacyIfNeeded() }
                             // 检测崩溃后遗留的 checkpoint，提示用户恢复
                             if let recovery = RecordingCheckpoint.shared.pendingRecovery {
                                 let alert = NSAlert()
                                 alert.messageText = "发现未完成的会议记录"
                                 let saved = DateFormatter.localizedString(from: recovery.savedAt,
                                     dateStyle: .short, timeStyle: .short)
-                                alert.informativeText = "上次会议（\(recovery.meetingMode)）于 \(saved) 自动保存了 \(recovery.segments.count) 段转写内容，是否恢复到笔记中？"
-                                alert.addButton(withTitle: "恢复笔记")
+                                alert.informativeText = "上次会议（\(recovery.meetingMode)）于 \(saved) 自动保存了 \(recovery.segments.count) 段转写内容，是否恢复到会议库中？"
+                                alert.addButton(withTitle: "恢复会议")
                                 alert.addButton(withTitle: "丢弃")
                                 alert.alertStyle = .informational
                                 if alert.runModal() == .alertFirstButtonReturn {
                                     let dur = max(0, Int((Int64(Date().timeIntervalSince1970 * 1000) - recovery.recordingStartMs) / 1000))
-                                    NotesManager.shared.createNoteFromRecording(
+                                    MeetingLibrary.shared.createMeetingFromRecording(
                                         segments: recovery.segments,
                                         durationSeconds: dur,
-                                        languageMode: recovery.meetingMode + "（恢复）"
+                                        languageMode: recovery.meetingMode + "（恢复）",
+                                        source: MeetingSource.recovery,
+                                        date: recovery.savedAt
                                     )
                                 }
                                 RecordingCheckpoint.shared.clear()

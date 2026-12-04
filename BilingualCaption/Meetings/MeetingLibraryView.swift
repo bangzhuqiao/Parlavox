@@ -1,0 +1,897 @@
+import SwiftUI
+import AppKit
+
+// MARK: - 会议库主视图（三栏：分组 / 会议列表 / 会议详情）
+//
+// 取代旧 NotesListView。会议是聚合根：转写、手记、总结、音频都在会议详情里，
+// 文件夹只是可选的逻辑分组。
+
+final class MeetingLibraryViewState: ObservableObject {
+    /// nil = 全部会议；NoteFolder.trashId = 垃圾箱；其余为文件夹 id
+    static let uncategorizedId = UUID(uuidString: "00000000-0000-0000-0000-000000000098")!
+
+    @Published var selectedFolderId: UUID? = nil
+    @Published var selectedMeetingId: UUID? = nil
+    @Published var showNewFolder = false
+}
+
+struct MeetingLibraryView: View {
+    @ObservedObject private var library = MeetingLibrary.shared
+    @StateObject private var state = MeetingLibraryViewState()
+
+    var body: some View {
+        HSplitView {
+            LibraryFolderPanel(library: library, state: state)
+                .frame(minWidth: 150, idealWidth: 180, maxWidth: 220)
+
+            MeetingListPanel(library: library, state: state)
+                .frame(minWidth: 220, idealWidth: 260, maxWidth: 320)
+
+            MeetingDetailPanel(library: library, state: state)
+                .frame(minWidth: 320)
+        }
+        .sheet(isPresented: $state.showNewFolder) {
+            LibraryNewFolderSheet(library: library, isPresented: $state.showNewFolder)
+        }
+        // 录音停止/离线转写入库后：toast 点「查看」跳到会议库时，新会议自动选中，
+        // 不用在列表里翻（v2 评审发现）
+        .onChange(of: library.lastCreatedMeetingId) { _, newId in
+            guard let newId else { return }
+            state.selectedFolderId = nil
+            state.selectedMeetingId = newId
+        }
+    }
+}
+
+// MARK: - 列1：分组面板
+
+struct LibraryFolderPanel: View {
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("会议库").font(.headline)
+                Spacer()
+                Button { state.showNewFolder = true } label: {
+                    Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain).help("新建文件夹")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView {
+                VStack(spacing: 2) {
+                    LibraryFolderButton(
+                        icon: "tray.full.fill", name: "全部会议",
+                        count: library.activeMeetings.count,
+                        color: .accentColor, isSelected: state.selectedFolderId == nil
+                    ) { state.selectedFolderId = nil; state.selectedMeetingId = nil }
+
+                    LibraryFolderButton(
+                        icon: "tray", name: "未分类",
+                        count: library.meetings(inFolder: nil).count,
+                        color: .secondary,
+                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
+                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedMeetingId = nil }
+
+                    if !library.folders.isEmpty {
+                        Divider().padding(.horizontal, 8).padding(.vertical, 2)
+                        ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
+                            LibraryFolderRow(folder: folder, library: library, state: state)
+                        }
+                    }
+
+                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
+
+                    LibraryFolderButton(
+                        icon: "trash.fill", name: "垃圾箱",
+                        count: library.trashedMeetings.count,
+                        color: library.trashedMeetings.isEmpty ? .secondary : .red,
+                        isSelected: state.selectedFolderId == NoteFolder.trashId
+                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedMeetingId = nil }
+                }
+                .padding(.vertical, 6).padding(.horizontal, 4)
+            }
+
+            Spacer(minLength: 0)
+        }
+        .background(Color.secondary.opacity(0.04))
+    }
+}
+
+final class LibraryFolderRowState: ObservableObject {
+    @Published var isRenaming = false
+    @Published var renameText = ""
+}
+
+struct LibraryFolderRow: View {
+    let folder: NoteFolder
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+    @StateObject private var rowState = LibraryFolderRowState()
+
+    var body: some View {
+        Group {
+            if rowState.isRenaming && !folder.isDefault {
+                HStack(spacing: 6) {
+                    Image(systemName: "folder.fill").foregroundColor(.accentColor).frame(width: 18)
+                    TextField("", text: $rowState.renameText, onCommit: commitRename)
+                        .textFieldStyle(.plain).font(.body)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.1)))
+            } else {
+                LibraryFolderButton(
+                    icon: folder.isDefault ? "folder.fill" : "folder",
+                    name: folder.name,
+                    count: library.meetings(inFolder: folder.id).count,
+                    color: .accentColor,
+                    isSelected: state.selectedFolderId == folder.id
+                ) { state.selectedFolderId = folder.id; state.selectedMeetingId = nil }
+                .contextMenu {
+                    if !folder.isDefault {
+                        Button("重命名") {
+                            rowState.renameText = folder.name
+                            rowState.isRenaming = true
+                        }
+                        Divider()
+                        Button("删除文件夹", role: .destructive) {
+                            library.deleteFolder(folder)
+                            if state.selectedFolderId == folder.id {
+                                state.selectedFolderId = nil
+                                state.selectedMeetingId = nil
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func commitRename() {
+        let name = rowState.renameText.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty { library.renameFolder(folder, to: name) }
+        rowState.isRenaming = false
+    }
+}
+
+struct LibraryFolderButton: View {
+    let icon: String
+    let name: String
+    let count: Int
+    let color: Color
+    let isSelected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: icon)
+                    .foregroundColor(isSelected ? .white : color).frame(width: 18)
+                Text(name).font(.body)
+                    .foregroundColor(isSelected ? .white : .primary).lineLimit(1)
+                Spacer()
+                if count > 0 {
+                    Text("\(count)").font(.caption2)
+                        .foregroundColor(isSelected ? .white.opacity(0.75) : .secondary)
+                }
+            }
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? color : Color.clear))
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// MARK: - 列2：会议列表
+
+final class MeetingListPanelState: ObservableObject {
+    @Published var showEmptyTrashAlert = false
+}
+
+struct MeetingListPanel: View {
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+    @StateObject private var panelState = MeetingListPanelState()
+
+    var isTrash: Bool { state.selectedFolderId == NoteFolder.trashId }
+
+    var meetings: [Meeting] {
+        if isTrash { return library.trashedMeetings }
+        if state.selectedFolderId == nil { return library.activeMeetings }
+        if state.selectedFolderId == MeetingLibraryViewState.uncategorizedId { return library.meetings(inFolder: nil) }
+        return library.meetings(inFolder: state.selectedFolderId)
+    }
+
+    var panelTitle: String {
+        if isTrash { return "垃圾箱" }
+        guard let fid = state.selectedFolderId else { return "全部会议" }
+        if fid == MeetingLibraryViewState.uncategorizedId { return "未分类" }
+        return library.folders.first { $0.id == fid }?.name ?? "会议"
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(panelTitle).font(.headline)
+                Text("(\(meetings.count))").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                if isTrash && !library.trashedMeetings.isEmpty {
+                    Button("清空垃圾箱") { panelState.showEmptyTrashAlert = true }
+                        .foregroundColor(.red).font(.caption)
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 10)
+
+            Divider()
+
+            if meetings.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: isTrash ? "trash" : "waveform.and.mic")
+                        .font(.largeTitle).foregroundColor(.secondary)
+                    Text(isTrash ? "垃圾箱为空" : "暂无会议").foregroundColor(.secondary)
+                    if !isTrash {
+                        Text("录音停止后会议自动出现在这里")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(meetings) { meeting in
+                            MeetingRowButton(
+                                meeting: meeting,
+                                isSelected: state.selectedMeetingId == meeting.id,
+                                isTrash: isTrash
+                            ) { state.selectedMeetingId = meeting.id }
+                        }
+                    }
+                    .padding(.vertical, 6).padding(.horizontal, 4)
+                }
+            }
+        }
+        .background(Color(.windowBackgroundColor))
+        .alert("清空垃圾箱", isPresented: $panelState.showEmptyTrashAlert) {
+            Button("取消", role: .cancel) {}
+            Button("清空", role: .destructive) {
+                library.emptyTrash()
+                state.selectedMeetingId = nil
+            }
+        } message: {
+            Text("将永久删除垃圾箱中的 \(library.trashedMeetings.count) 场会议（含音频与转写），不可恢复。")
+        }
+    }
+}
+
+final class MeetingRowState: ObservableObject {
+    @Published var isRenaming = false
+    @Published var renameText = ""
+}
+
+struct MeetingRowButton: View {
+    let meeting: Meeting
+    let isSelected: Bool
+    let isTrash: Bool
+    let action: () -> Void
+    @StateObject private var rowState = MeetingRowState()
+
+    var body: some View {
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 3) {
+                if rowState.isRenaming {
+                    TextField("", text: $rowState.renameText, onCommit: commitRename)
+                        .textFieldStyle(.plain).font(.body.weight(.semibold))
+                        .foregroundColor(isSelected ? .white : .primary)
+                } else {
+                    Text(meeting.title)
+                        .font(.body).fontWeight(isSelected ? .semibold : .regular)
+                        .foregroundColor(isSelected ? .white : .primary).lineLimit(1)
+                }
+                HStack(spacing: 4) {
+                    Text(meeting.date, style: .date)
+                    if meeting.durationSeconds > 0 {
+                        Text("·"); Text("\(meeting.durationSeconds / 60)分")
+                    }
+                    if meeting.hasTranscript {
+                        Text("·"); Text("\(meeting.segmentCount) 段")
+                    }
+                }
+                .font(.caption2).foregroundColor(isSelected ? .white.opacity(0.75) : .secondary)
+
+                // 资产徽章：这场会议里有什么一目了然
+                HStack(spacing: 6) {
+                    if meeting.hasAudio {
+                        Image(systemName: "waveform")
+                    }
+                    if meeting.hasSummary {
+                        Image(systemName: "sparkles")
+                    }
+                    if meeting.hasUserNote {
+                        Image(systemName: "note.text")
+                    }
+                    if meeting.hasTranscript && !meeting.speakerCalibrated {
+                        Text("待校准")
+                            .font(.caption2)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.orange.opacity(0.15)))
+                            .foregroundColor(.orange)
+                    }
+                }
+                .font(.caption2)
+                .foregroundColor(isSelected ? .white.opacity(0.65) : .secondary)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? Color.accentColor : Color.clear))
+        }
+        .buttonStyle(.plain)
+        .contextMenu {
+            if isTrash {
+                Button("恢复") { MeetingLibrary.shared.restoreMeeting(meeting.id) }
+                Divider()
+                Button("永久删除", role: .destructive) {
+                    MeetingLibrary.shared.permanentlyDeleteMeeting(meeting.id)
+                }
+            } else {
+                Button("重命名") {
+                    rowState.renameText = meeting.title
+                    rowState.isRenaming = true
+                }
+                Button("导出 Markdown") { MeetingLibrary.shared.exportMeeting(meeting) }
+                Divider()
+                Button("移入垃圾箱", role: .destructive) {
+                    MeetingLibrary.shared.deleteMeeting(meeting.id)
+                }
+            }
+        }
+    }
+
+    private func commitRename() {
+        MeetingLibrary.shared.renameMeeting(meeting.id, to: rowState.renameText)
+        rowState.isRenaming = false
+    }
+}
+
+
+// MARK: - 列3：会议详情（转写 / 手记 / 总结 / 音频 四 Tab）
+
+final class MeetingDetailState: ObservableObject {
+    enum Tab: String, CaseIterable {
+        case transcript = "转写"
+        case note       = "手记"
+        case summary    = "总结"
+        case audio      = "音频"
+    }
+    @Published var activeTab: Tab = .transcript
+    @Published var title = ""
+    @Published var noteBody = ""
+    @Published var noteDirty = false
+    @Published var copied = false
+    @Published var showOverwriteConfirm = false
+}
+
+struct MeetingDetailPanel: View {
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+
+    var selectedMeeting: Meeting? {
+        guard let id = state.selectedMeetingId else { return nil }
+        return library.meeting(id: id)
+    }
+
+    var body: some View {
+        Group {
+            if let meeting = selectedMeeting {
+                MeetingDetailView(meeting: meeting, library: library)
+                    .id(meeting.id)
+            } else {
+                VStack(spacing: 12) {
+                    Image(systemName: "waveform.and.mic").font(.system(size: 48)).foregroundColor(.secondary)
+                    Text("选择一场会议").font(.title3).foregroundColor(.secondary)
+                    Text("转写、手记、总结、音频都在这里").font(.caption).foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .background(Color(.textBackgroundColor))
+    }
+}
+
+struct MeetingDetailView: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @StateObject private var s = MeetingDetailState()
+
+    var sourceLabel: String {
+        switch meeting.source {
+        case MeetingSource.recording:     return "实时录音"
+        case MeetingSource.recovery:      return "崩溃恢复"
+        case MeetingSource.file:          return "文件转写"
+        case MeetingSource.importedAudio: return "仅录音"
+        default:                          return "迁移数据"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // 可编辑标题
+            TextField("标题", text: $s.title, onCommit: commitTitle)
+                .font(.title2.bold()).textFieldStyle(.plain)
+                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 2)
+
+            // 元数据
+            HStack(spacing: 8) {
+                Image(systemName: "calendar").foregroundColor(.secondary)
+                Text(meeting.date.formatted(date: .abbreviated, time: .shortened))
+                if meeting.durationSeconds > 0 {
+                    Text("·")
+                    Image(systemName: "clock").foregroundColor(.secondary)
+                    Text("\(meeting.durationSeconds / 60)分\(meeting.durationSeconds % 60)秒")
+                }
+                Text("·")
+                Text(sourceLabel)
+                if meeting.hasTranscript && !meeting.speakerCalibrated {
+                    Text("·")
+                    Text("待校准")
+                        .font(.caption2)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange.opacity(0.15)))
+                        .foregroundColor(.orange)
+                        .help("说话人标签来自停顿启发式；声纹回填后自动转为真实分人")
+                }
+                if meeting.isDeleted {
+                    Text("·")
+                    Image(systemName: "trash").foregroundColor(.red).font(.caption2)
+                    Text("已删除").font(.caption2).foregroundColor(.red)
+                }
+            }
+            .font(.caption2).foregroundColor(.secondary)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 20).padding(.bottom, 10)
+
+            Picker("", selection: $s.activeTab) {
+                ForEach(MeetingDetailState.Tab.allCases, id: \.self) { tab in
+                    Text(tab.rawValue).tag(tab)
+                }
+            }
+            .pickerStyle(.segmented)
+            .padding(.horizontal, 20).padding(.bottom, 10)
+            .frame(maxWidth: 320, alignment: .leading)
+
+            Divider()
+
+            switch s.activeTab {
+            case .transcript:
+                MeetingTranscriptEditorView(meeting: meeting, library: library)
+            case .note:
+                noteTab
+            case .summary:
+                MeetingSummaryTab(meeting: meeting, library: library)
+            case .audio:
+                MeetingAudioTab(meeting: meeting, library: library)
+            }
+        }
+        .toolbar {
+            ToolbarItemGroup(placement: .primaryAction) {
+                Button {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(library.buildMarkdown(for: meeting), forType: .string)
+                    s.copied = true
+                    Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
+                } label: {
+                    Label(s.copied ? "已复制" : "复制全文",
+                          systemImage: s.copied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .foregroundColor(s.copied ? .green : nil)
+                }
+
+                Menu {
+                    ForEach(MeetingLibrary.MeetingExportFormat.allCases) { fmt in
+                        Button(fmt.displayName) { library.exportMeeting(meeting, format: fmt) }
+                    }
+                } label: { Label("导出", systemImage: "square.and.arrow.up") }
+
+                if !library.folders.isEmpty {
+                    Menu {
+                        Button("未分类") { library.moveMeeting(meeting.id, toFolder: nil) }
+                        Divider()
+                        ForEach(library.folders.filter { $0.id != meeting.folderId }) { folder in
+                            Button(folder.name) { library.moveMeeting(meeting.id, toFolder: folder.id) }
+                        }
+                    } label: { Label("移动到", systemImage: "folder") }
+                }
+
+                // 按发言人整理：连续同一说话人合并成整段（一人一段）。
+                // 声纹回填后整理即为真实分人版本。
+                Menu {
+                    Button("生成副本会议（保留原件）") {
+                        _ = library.organizeBySpeaker(meetingId: meeting.id, overwrite: false)
+                    }
+                    Button("覆盖当前转写…") { s.showOverwriteConfirm = true }
+                } label: {
+                    Label("按发言人整理", systemImage: "person.2.square.stack")
+                }
+                .disabled(!meeting.hasTranscript)
+                .help("把连续同一说话人的内容合并成整段；声纹回填后效果最佳")
+            }
+        }
+        .alert("覆盖当前转写？", isPresented: $s.showOverwriteConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("覆盖", role: .destructive) {
+                _ = library.organizeBySpeaker(meetingId: meeting.id, overwrite: true)
+            }
+        } message: {
+            Text("转写内容将被按发言人合并后的版本替换，此操作不可撤销。")
+        }
+        .onAppear {
+            s.title = meeting.title
+            s.noteBody = library.loadUserNote(meetingId: meeting.id)
+            s.noteDirty = false
+            s.activeTab = meeting.hasTranscript ? .transcript : (meeting.hasUserNote ? .note : .transcript)
+        }
+        .onDisappear { saveNoteIfNeeded() }
+    }
+
+    // 手记 Tab：纯文本 Markdown，自动保存
+    private var noteTab: some View {
+        ZStack(alignment: .topLeading) {
+            if s.noteBody.isEmpty {
+                Text("记录这场会议的要点、待办、想法…")
+                    .foregroundColor(Color.secondary.opacity(0.6)).font(.body)
+                    .padding(.horizontal, 20).padding(.top, 14).allowsHitTesting(false)
+            }
+            TextEditor(text: $s.noteBody)
+                .font(.body)
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .scrollContentBackground(.hidden).background(Color.clear)
+                .onChange(of: s.noteBody) { _, _ in
+                    s.noteDirty = true
+                    saveNoteIfNeeded()
+                }
+        }
+    }
+
+    private func commitTitle() {
+        library.renameMeeting(meeting.id, to: s.title)
+    }
+
+    private func saveNoteIfNeeded() {
+        guard s.noteDirty else { return }
+        library.saveUserNote(meetingId: meeting.id, text: s.noteBody)
+        s.noteDirty = false
+    }
+}
+
+// MARK: - 总结 Tab（生成工作台：选类型 → 生成 → 自动落盘到本会议）
+//
+// 原独立「AI 总结」导航页的能力全部收编到这里：Ollama 状态、5 种类型、生成、
+// 结果展示与保存。总结是会议的视图，不是独立笔记实体——生成即写入 summary.json。
+
+final class MeetingSummaryTabState: ObservableObject {
+    @Published var selectedType: SummaryType = .minutes
+}
+
+struct MeetingSummaryTab: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject private var generator = SummaryGenerator.shared
+    @StateObject private var tabState = MeetingSummaryTabState()
+
+    var isGenerating: Bool { generator.generatingId == meeting.id }
+    var error: String? { generator.errorMessages[meeting.id] }
+    var hasContent: Bool { meeting.hasTranscript && meeting.segmentCount > 0 }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            // ── 控制条 ──
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 6) {
+                    Circle()
+                        .fill(generator.ollamaAvailable ? Color.green : Color.orange)
+                        .frame(width: 7, height: 7)
+                    Text(generator.ollamaAvailable ? "Ollama 已连接" : "Ollama 未运行")
+                        .font(.caption2)
+                        .foregroundColor(generator.ollamaAvailable ? .green : .orange)
+                    Spacer()
+                    Button("刷新") { Task { await generator.checkOllama() } }
+                        .font(.caption2).buttonStyle(.plain).foregroundColor(.accentColor)
+                }
+
+                // 5 种总结类型
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(SummaryType.allCases, id: \.self) { type in
+                            Button(action: { tabState.selectedType = type }) {
+                                Label(type.rawValue, systemImage: type.icon)
+                                    .font(.caption)
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .tint(tabState.selectedType == type ? .accentColor : nil)
+                            .background(
+                                tabState.selectedType == type
+                                    ? RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.1))
+                                    : nil
+                            )
+                        }
+                    }
+                }
+
+                HStack(spacing: 10) {
+                    Button {
+                        Task { await generator.generate(meeting: meeting, type: tabState.selectedType) }
+                    } label: {
+                        if isGenerating {
+                            Label("生成中…", systemImage: "arrow.clockwise")
+                        } else {
+                            Label("生成「\(tabState.selectedType.rawValue)」", systemImage: "sparkles")
+                        }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
+                    .disabled(!generator.ollamaAvailable || isGenerating || !hasContent)
+
+                    if !generator.ollamaAvailable {
+                        Text("需要 Ollama 运行（ollama serve）")
+                            .font(.caption2).foregroundColor(.orange)
+                    } else if !hasContent {
+                        Text("此会议没有转写内容，无法总结")
+                            .font(.caption2).foregroundColor(.orange)
+                    } else {
+                        Text("生成后自动保存到本会议")
+                            .font(.caption2).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+            }
+            .padding(.horizontal, 16).padding(.vertical, 10)
+            .background(Color.secondary.opacity(0.04))
+
+            Divider()
+
+            // ── 内容区：已保存的总结（含刚生成的） ──
+            let summaries = library.loadSummaries(meetingId: meeting.id)
+            ScrollView {
+                if let err = error {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle.fill").foregroundColor(.orange)
+                        Text(err).foregroundColor(.secondary)
+                    }
+                    .padding()
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                } else if isGenerating {
+                    VStack(spacing: 12) {
+                        ProgressView()
+                        Text("正在生成「\(tabState.selectedType.rawValue)」…").foregroundColor(.secondary)
+                        Text("基于 \(OllamaSettingsManager.shared.selectedModel) 分析 \(meeting.segmentCount) 段转写内容")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 60)
+                } else if summaries.isEmpty {
+                    VStack(spacing: 12) {
+                        Image(systemName: "sparkles").font(.system(size: 36)).foregroundColor(.secondary)
+                        Text("还没有总结").foregroundColor(.secondary)
+                        Text("在上方选择类型，点击「生成」")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 60)
+                } else {
+                    VStack(alignment: .leading, spacing: 16) {
+                        ForEach(summaries.sorted(by: { $0.key < $1.key }), id: \.key) { type, content in
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack {
+                                    Text(type).font(.headline)
+                                    Spacer()
+                                    Button {
+                                        tabState.selectedType = SummaryType(rawValue: type) ?? .minutes
+                                        Task { await generator.generate(meeting: meeting, type: tabState.selectedType) }
+                                    } label: {
+                                        Label("重新生成", systemImage: "arrow.clockwise")
+                                    }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                                    .disabled(isGenerating || !generator.ollamaAvailable)
+                                    Button {
+                                        NSPasteboard.general.clearContents()
+                                        NSPasteboard.general.setString(content, forType: .string)
+                                    } label: {
+                                        Label("复制", systemImage: "doc.on.doc")
+                                    }
+                                    .buttonStyle(.bordered).controlSize(.small)
+                                }
+                                Text(content)
+                                    .font(.body)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                            .padding(12)
+                            .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.06)))
+                        }
+                    }
+                    .padding(16)
+                }
+            }
+        }
+        .task { await generator.checkOllama() }
+    }
+}
+
+// MARK: - 音频 Tab
+
+struct MeetingAudioTab: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+
+    var body: some View {
+        if meeting.hasAudio {
+            let url = library.audioURL(meeting)
+            VStack(spacing: 16) {
+                Image(systemName: "waveform.circle").font(.system(size: 48)).foregroundColor(.accentColor)
+                Text(url.lastPathComponent).font(.headline)
+                Text(url.path).font(.caption).foregroundColor(.secondary).textSelection(.enabled)
+                HStack(spacing: 12) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
+                        Label("播放", systemImage: "play.fill")
+                    }
+                    .buttonStyle(.borderedProminent)
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([url])
+                    } label: {
+                        Label("在 Finder 中显示", systemImage: "folder")
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else {
+            VStack(spacing: 12) {
+                Image(systemName: "waveform.slash").font(.system(size: 36)).foregroundColor(.secondary)
+                Text("这场会议没有音频").foregroundColor(.secondary)
+                Text("可能来自纯笔记迁移，或录音文件已被清理")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+// MARK: - 转写编辑器（移植自旧 TranscriptEditorView，落盘点改为会议 bundle）
+
+struct MeetingTranscriptEditorView: View {
+    let meeting: Meeting
+    @ObservedObject var library: MeetingLibrary
+    @StateObject private var editorState: MeetingTranscriptEditorState
+
+    init(meeting: Meeting, library: MeetingLibrary) {
+        self.meeting = meeting
+        self.library = library
+        _editorState = StateObject(wrappedValue: MeetingTranscriptEditorState(
+            segments: MeetingLibrary.shared.loadTranscript(meetingId: meeting.id)))
+    }
+
+    var body: some View {
+        ScrollView {
+            if editorState.segments.isEmpty {
+                VStack(spacing: 12) {
+                    Image(systemName: "text.alignleft").font(.system(size: 36)).foregroundColor(.secondary)
+                    Text("没有转写内容").foregroundColor(.secondary)
+                }
+                .frame(maxWidth: .infinity)
+                .padding(.top, 60)
+            } else {
+                VStack(alignment: .leading, spacing: 14) {
+                    ForEach(editorState.segments.indices, id: \.self) { i in
+                        MeetingSegmentEditorRow(segment: $editorState.segments[i]) {
+                            library.saveTranscript(meetingId: meeting.id, segments: editorState.segments)
+                        }
+                    }
+                    Color.clear.frame(height: 20)
+                }
+                .padding(16)
+            }
+        }
+    }
+}
+
+final class MeetingTranscriptEditorState: ObservableObject {
+    @Published var segments: [NoteSegment]
+    init(segments: [NoteSegment]) { self.segments = segments }
+}
+
+struct MeetingSegmentEditorRow: View {
+    @Binding var segment: NoteSegment
+    let onSave: () -> Void
+    @StateObject private var rowState: MeetingSegmentRowState
+
+    init(segment: Binding<NoteSegment>, onSave: @escaping () -> Void) {
+        _segment = segment
+        self.onSave = onSave
+        _rowState = StateObject(wrappedValue: MeetingSegmentRowState(
+            original: segment.wrappedValue.originalText,
+            translated: segment.wrappedValue.translatedText ?? ""
+        ))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 6) {
+                Circle().fill(Color.accentColor).frame(width: 6, height: 6)
+                Text(segment.speaker).font(.caption.bold()).foregroundColor(.accentColor)
+                Text(segment.displayTimestamp).font(.caption2.monospaced()).foregroundColor(.secondary)
+            }
+
+            TextEditor(text: $rowState.originalText)
+                .font(.body)
+                .frame(minHeight: 36)
+                .scrollContentBackground(.hidden)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
+                .textSelection(.enabled)
+                .onChange(of: rowState.originalText) { _, v in
+                    segment.originalText = v
+                    onSave()
+                }
+
+            if segment.translatedText != nil || !rowState.translatedText.isEmpty {
+                TextEditor(text: $rowState.translatedText)
+                    .font(.body).foregroundColor(.secondary)
+                    .frame(minHeight: 36)
+                    .scrollContentBackground(.hidden)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.05)))
+                    .textSelection(.enabled)
+                    .onChange(of: rowState.translatedText) { _, v in
+                        segment.translatedText = v.isEmpty ? nil : v
+                        onSave()
+                    }
+            }
+        }
+    }
+}
+
+final class MeetingSegmentRowState: ObservableObject {
+    @Published var originalText: String
+    @Published var translatedText: String
+    init(original: String, translated: String) {
+        originalText = original
+        translatedText = translated
+    }
+}
+
+// MARK: - 新建文件夹
+
+final class LibraryNewFolderInputState: ObservableObject { @Published var name = "" }
+
+struct LibraryNewFolderSheet: View {
+    @ObservedObject var library: MeetingLibrary
+    @Binding var isPresented: Bool
+    @StateObject private var input = LibraryNewFolderInputState()
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("新建文件夹").font(.headline)
+            TextField("文件夹名称", text: $input.name).textFieldStyle(.roundedBorder).onSubmit { create() }
+            HStack(spacing: 12) {
+                Button("取消") { isPresented = false }.keyboardShortcut(.cancelAction)
+                Button("创建", action: create).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(input.name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(24).frame(width: 300)
+    }
+
+    private func create() {
+        let name = input.name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        _ = library.createFolder(name: name)
+        isPresented = false
+    }
+}

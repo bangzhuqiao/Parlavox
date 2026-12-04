@@ -16,10 +16,8 @@ struct AppContentView: View {
             Group {
                 switch navState.selected {
                 case .subtitle:  SubtitleContentView()
-                case .summary:   AISummaryView()
-                case .notes:     NotesListView()
+                case .notes:     MeetingLibraryView()
                 case .transcribe: FileTranscriptionView()
-                case .backup:    BackupView()
                 case .statistics: StatisticsView()
                 case .settings:  SettingsView()
                 }
@@ -49,7 +47,7 @@ struct AppContentView: View {
         .frame(minWidth: 800, minHeight: 500)
         .overlay(alignment: .top) { DiagnosticsBannerView() }
         .overlay(alignment: .bottom) {
-            // 事件驱动：noteSavedToast 在笔记真正落盘后由 ASREngineManager 设置，
+            // 事件驱动：noteSavedToast 在会议真正落盘后由 ASREngineManager 设置，
             // 废弃旧的"数笔记数量 + sleep(1.5s)"轮询——stop() 的 flush 最长 10s，
             // 轮询经常数不到，toast 时有时无
             if let title = asrManager.noteSavedToast {
@@ -64,7 +62,7 @@ struct AppContentView: View {
             Button("清空", role: .destructive) { asrManager.segments.removeAll() }
             Button("取消", role: .cancel) {}
         } message: {
-            Text("笔记已自动保存到「会议录音」文件夹，清空只影响当前视图。")
+            Text("会议已自动保存到「会议库」，清空只影响当前视图。")
         }
     }
 }
@@ -103,14 +101,15 @@ struct RecordingControlBar: View {
         Group {
             if captureManager.isRecording {
                 // 录制中：状态栏
+                let recColor = Color(red: 0.68, green: 0.14, blue: 0.26) // 茜红 Alizarin
                 HStack(spacing: 12) {
                     Circle()
-                        .fill(Color.red)
+                        .fill(recColor)
                         .frame(width: 8, height: 8)
 
                     Text(captureManager.recordingDuration.durationString)
                         .font(.system(.body, design: .monospaced))
-                        .foregroundColor(.red)
+                        .foregroundColor(recColor)
 
                     Text(asrManager.currentMeetingMode.displayName)
                         .font(.caption)
@@ -122,16 +121,16 @@ struct RecordingControlBar: View {
 
                     Button(action: { Task { await captureManager.stopRecording() } }) {
                         Label("停止", systemImage: "stop.circle.fill")
-                            .foregroundColor(.red)
+                            .foregroundColor(recColor)
                     }
                     .buttonStyle(.borderedProminent)
-                    .tint(.red.opacity(0.15))
+                    .tint(recColor.opacity(0.14))
                     .keyboardShortcut(".", modifiers: .command)
                 }
                 .padding(.horizontal, 16)
                 .padding(.vertical, 8)
-                .background(Color.red.opacity(0.04))
-                .overlay(Rectangle().frame(height: 1).foregroundColor(.red.opacity(0.15)), alignment: .bottom)
+                .background(recColor.opacity(0.04))
+                .overlay(Rectangle().frame(height: 1).foregroundColor(recColor.opacity(0.14)), alignment: .bottom)
                 .transition(.opacity.combined(with: .scale(scale: 0.98, anchor: .top)))
 
             } else {
@@ -185,9 +184,9 @@ struct RecordingControlBar: View {
 
     private func modeTint(_ mode: MeetingMode) -> Color {
         switch mode {
-        case .chinese:   return .blue
-        case .bilingual: return .purple
-        case .english:   return .orange
+        case .chinese:   return Color(red: 0.22, green: 0.33, blue: 0.75)  // 钴蓝 Cobalt
+        case .bilingual: return Color(red: 0.68, green: 0.16, blue: 0.30)  // 茜红 Alizarin
+        case .english:   return Color(red: 0.15, green: 0.50, blue: 0.38)  // 翡翠 Viridian
         }
     }
 
@@ -223,7 +222,7 @@ struct NoteSavedToast: View {
                 .foregroundStyle(.green)
                 .font(.body)
             VStack(alignment: .leading, spacing: 1) {
-                Text("笔记已保存").font(.subheadline.bold())
+                Text("会议已保存").font(.subheadline.bold())
                 Text(title).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
