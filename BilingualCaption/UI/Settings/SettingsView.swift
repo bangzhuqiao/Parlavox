@@ -600,6 +600,13 @@ struct ShortcutsSettingsView: View {
                     Divider()
                     ShortcutRow(keys: "⌘ .", action: "停止录制", detail: "")
                 }
+                AppSettingsSection(title: "会议库") {
+                    ShortcutRow(keys: "Delete", action: "移入垃圾箱", detail: "选中会议后按下")
+                    Divider()
+                    ShortcutRow(keys: "Return", action: "重命名", detail: "选中会议/文件夹后按下")
+                    Divider()
+                    ShortcutRow(keys: "Esc", action: "取消重命名", detail: "")
+                }
                 Text("要更改快捷键，请前往系统设置 → 键盘 → 键盘快捷键")
                     .font(.caption).foregroundColor(.secondary).padding(.leading)
             }

@@ -225,6 +225,7 @@ struct MeetingListPanel: View {
                 if isTrash && !library.trashedMeetings.isEmpty {
                     Button("清空垃圾箱") { panelState.showEmptyTrashAlert = true }
                         .foregroundColor(.red).font(.caption)
+                        .help("永久删除垃圾箱中的所有会议，不可恢复")
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
