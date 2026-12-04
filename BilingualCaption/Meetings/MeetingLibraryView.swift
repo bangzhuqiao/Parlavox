@@ -283,6 +283,7 @@ struct MeetingListPanel: View {
         panelContent
             .background(Color(.windowBackgroundColor))
             .focusable()
+            .focusEffectDisabled(true)
             .onKeyPress(.escape) { state.selectedMeetingIds = []; state.selectionAnchor = nil; return .handled }
             .onKeyPress("a") {
                 guard NSEvent.modifierFlags.contains(.command) else { return .ignored }
