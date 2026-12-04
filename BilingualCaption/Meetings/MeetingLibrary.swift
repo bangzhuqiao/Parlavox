@@ -67,6 +67,11 @@ final class MeetingLibrary: ObservableObject {
             self?.flushTranscriptNow()
             self?.flushUserNoteNow()
         }
+        // C1：App 从后台切回时对账，清除被外部删除的幽灵会议
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification,
+                                               object: nil, queue: nil) { [weak self] _ in
+            Task { @MainActor in self?.reconcileIndexWithDisk() }
+        }
     }
 
     // MARK: - Bundle 路径
@@ -95,6 +100,20 @@ final class MeetingLibrary: ObservableObject {
 
     /// 录音停止时调用：立即把转写落盘成 bundle（音频随后由 attachAudio 归档）。
     @discardableResult
+    /// 来源 → 默认文件夹（B2：录音进「会议录音」，文件转写进「文件转写」）。
+    /// 显式传入的 folderId 优先，映射只是默认值。前提：目标文件夹必须存在，否则返回 nil。
+    static func defaultFolderId(forSource source: String, folders: [NoteFolder]) -> UUID? {
+        let target: UUID? = {
+            switch source {
+            case MeetingSource.recording, MeetingSource.recovery: return NoteFolder.meetingsId
+            case MeetingSource.file: return NoteFolder.transcribeId
+            default: return nil
+            }
+        }()
+        guard let t = target, folders.contains(where: { $0.id == t }) else { return nil }
+        return t
+    }
+
     func createMeetingFromRecording(
         segments: [TranscriptSegment],
         durationSeconds: Int,
@@ -111,7 +130,7 @@ final class MeetingLibrary: ObservableObject {
             date: date,
             durationSeconds: durationSeconds,
             languageMode: languageMode,
-            folderId: folderId,
+            folderId: folderId ?? Self.defaultFolderId(forSource: source, folders: folders),
             hasTranscript: !noteSegs.isEmpty,
             source: source,
             segmentCount: noteSegs.count
@@ -138,6 +157,7 @@ final class MeetingLibrary: ObservableObject {
             date: Date(),
             durationSeconds: durationSeconds,
             languageMode: "文件转写",
+            folderId: Self.defaultFolderId(forSource: MeetingSource.file, folders: folders),
             hasTranscript: !noteSegs.isEmpty,
             source: MeetingSource.file,
             segmentCount: noteSegs.count
@@ -648,6 +668,28 @@ final class MeetingLibrary: ObservableObject {
         guard let data = try? Data(contentsOf: indexFile),
               let decoded = try? JSONDecoder().decode([Meeting].self, from: data) else { return }
         meetings = decoded.sorted { $0.date > $1.date }
+        reconcileIndexWithDisk()
+    }
+
+    /// 启动对账：校验 index 中每条记录的 bundle 是否仍存在。
+    /// 注：这是对已知路径的 N 次存在性校验，不是目录扫描——不违反红线⑧。
+    /// 反向情况（bundle 存在但 index 无记录的孤儿目录）不处理，不扫描。
+    func reconcileIndexWithDisk() {
+        guard !meetings.isEmpty else { return }
+        let fm = FileManager.default
+        var ghosts: [Meeting] = []
+        var alive: [Meeting] = []
+        for m in meetings {
+            if fm.fileExists(atPath: bundleDir(forMeeting: m).path) { alive.append(m) }
+            else { ghosts.append(m) }
+        }
+        guard !ghosts.isEmpty else { return }
+        NSLog("[Parlavox] 启动对账：%d 场会议 bundle 被外部删除，移出列表", ghosts.count)
+        // 清理 searchTextCache 中的幽灵条目
+        for g in ghosts { searchTextCache.removeValue(forKey: g.id) }
+        // 更新列表（视图层 onChange(of: library.meetings) 会自动清理 selectedMeetingIds）
+        meetings = alive.sorted { $0.date > $1.date }
+        saveIndex()
     }
 
     private func saveFolders() {

@@ -14,12 +14,20 @@ final class MeetingLibraryViewState: ObservableObject {
     static let uncategorizedId = UUID(uuidString: "00000000-0000-0000-0000-000000000098")!
 
     @Published var selectedFolderId: UUID? = nil
-    @Published var selectedMeetingId: UUID? = nil
+    @Published var selectedMeetingId: UUID? = nil   // 详情页始终跟随"最后点击的那场"
     @Published var showNewFolder = false
 
-    // 搜索跳转意图（C1 显式下传；C2 在 onAppear 消费后置 nil 保证重复触发）
+    // 多选（B4）：selectedMeetingIds 驱动行高亮；selectionAnchor 用于 Shift 区间计算
+    @Published var selectedMeetingIds: Set<UUID> = []
+    var selectionAnchor: UUID? = nil   // 不驱动 UI，不用 @Published
+
+    // 搜索跳转意图（显式下传；onAppear 消费后置 nil 保证重复触发）
     @Published var searchJumpTab: MeetingDetailState.Tab? = nil
     @Published var searchJumpSegmentIndex: Int? = nil
+
+    // 批量永久删除确认（⑨）
+    @Published var showBatchPermanentDeleteAlert = false
+    var pendingPermanentDeleteIds: Set<UUID> = []
 }
 
 struct MeetingLibraryView: View {
@@ -52,6 +60,12 @@ struct MeetingLibraryView: View {
 
 // MARK: - 列1：分组面板
 
+/// B3 拖放 payload 解析（逗号分隔 UUID 字符串）
+private func parseDragPayload(_ payload: [String]) -> [UUID] {
+    payload.flatMap { $0.split(separator: ",") }
+        .compactMap { UUID(uuidString: String($0).trimmingCharacters(in: .whitespaces)) }
+}
+
 struct LibraryFolderPanel: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject var state: MeetingLibraryViewState
@@ -77,6 +91,7 @@ struct LibraryFolderPanel: View {
                         count: library.activeMeetings.count,
                         color: .accentColor, isSelected: state.selectedFolderId == nil
                     ) { state.selectedFolderId = nil; state.selectedMeetingId = nil }
+                    // 全部会议不设 dropDestination（无意义）
 
                     LibraryFolderButton(
                         icon: "tray", name: "未分类",
@@ -84,6 +99,11 @@ struct LibraryFolderPanel: View {
                         color: .secondary,
                         isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
                     ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedMeetingId = nil }
+                    .dropDestination(for: String.self) { payload, _ in
+                        parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
+                        state.selectedMeetingIds = []; state.selectionAnchor = nil
+                        return true
+                    }
 
                     if !library.folders.isEmpty {
                         Divider().padding(.horizontal, 8).padding(.vertical, 2)
@@ -100,6 +120,12 @@ struct LibraryFolderPanel: View {
                         color: library.trashedMeetings.isEmpty ? .secondary : .red,
                         isSelected: state.selectedFolderId == NoteFolder.trashId
                     ) { state.selectedFolderId = NoteFolder.trashId; state.selectedMeetingId = nil }
+                    .dropDestination(for: String.self) { payload, _ in
+                        // 拖到垃圾箱 = 软删（可恢复），不弹确认
+                        parseDragPayload(payload).forEach { library.deleteMeeting($0) }
+                        state.selectedMeetingIds = []; state.selectionAnchor = nil
+                        return true
+                    }
                 }
                 .padding(.vertical, 6).padding(.horizontal, 4)
             }
@@ -141,6 +167,11 @@ struct LibraryFolderRow: View {
                     color: .accentColor,
                     isSelected: state.selectedFolderId == folder.id
                 ) { state.selectedFolderId = folder.id; state.selectedMeetingId = nil }
+                .dropDestination(for: String.self) { payload, _ in
+                    parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: folder.id) }
+                    state.selectedMeetingIds = []; state.selectionAnchor = nil
+                    return true
+                }
                 .contextMenu {
                     if !folder.isDefault {
                         Button("重命名") {
@@ -228,7 +259,64 @@ struct MeetingListPanel: View {
         return library.folders.first { $0.id == fid }?.name ?? "会议"
     }
 
+    @ViewBuilder
+    private var meetingListContent: some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                ForEach(meetings) { meeting in
+                    MeetingRowButton(
+                        meeting: meeting,
+                        isSelected: state.selectedMeetingIds.contains(meeting.id),
+                        isPrimary: state.selectedMeetingId == meeting.id,
+                        isTrash: isTrash,
+                        library: library,
+                        state: state,
+                        meetings: meetings
+                    )
+                }
+            }
+            .padding(.vertical, 6).padding(.horizontal, 4)
+        }
+    }
+
     var body: some View {
+        panelContent
+            .background(Color(.windowBackgroundColor))
+            .focusable()
+            .onKeyPress(.escape) { state.selectedMeetingIds = []; state.selectionAnchor = nil; return .handled }
+            .onKeyPress("a") {
+                guard NSEvent.modifierFlags.contains(.command) else { return .ignored }
+                state.selectedMeetingIds = Set(meetings.map(\.id)); return .handled
+            }
+            .onKeyPress(.delete) {
+                let toDelete = state.selectedMeetingIds.intersection(Set(meetings.map(\.id)))
+                batchSoftDelete(toDelete); return .handled
+            }
+            .onChange(of: library.meetings) { _, _ in reconcileSelection() }
+            .onChange(of: state.selectedFolderId) { _, _ in clearSelection() }
+            .onChange(of: panelState.searchQuery) { _, q in if !q.isEmpty { clearSelection() } }
+            .alert("清空垃圾箱", isPresented: $panelState.showEmptyTrashAlert) {
+                Button("取消", role: .cancel) {}
+                Button("清空", role: .destructive) {
+                    library.emptyTrash()
+                    state.selectedMeetingId = nil; state.selectedMeetingIds = []; state.selectionAnchor = nil
+                }
+            } message: {
+                Text("将永久删除垃圾箱中的 \(library.trashedMeetings.count) 场会议（含音频与转写），不可恢复。")
+            }
+            .alert("永久删除 \(state.pendingPermanentDeleteIds.count) 场会议？",
+                   isPresented: $state.showBatchPermanentDeleteAlert) {
+                Button("取消", role: .cancel) { state.pendingPermanentDeleteIds = [] }
+                Button("永久删除", role: .destructive) {
+                    state.pendingPermanentDeleteIds.forEach { library.permanentlyDeleteMeeting($0) }
+                    state.pendingPermanentDeleteIds = []
+                    state.selectedMeetingIds = []; state.selectionAnchor = nil; state.selectedMeetingId = nil
+                }
+            } message: { Text("此操作不可恢复（含音频与转写）。") }
+    }
+
+    @ViewBuilder
+    private var panelContent: some View {
         VStack(spacing: 0) {
             HStack {
                 Text(panelTitle).font(.headline)
@@ -295,29 +383,30 @@ struct MeetingListPanel: View {
                     state: state
                 )
             } else {
-                ScrollView {
-                    LazyVStack(spacing: 2) {
-                        ForEach(meetings) { meeting in
-                            MeetingRowButton(
-                                meeting: meeting,
-                                isSelected: state.selectedMeetingId == meeting.id,
-                                isTrash: isTrash
-                            ) { state.selectedMeetingId = meeting.id }
-                        }
-                    }
-                    .padding(.vertical, 6).padding(.horizontal, 4)
-                }
+                meetingListContent
             }
         }
-        .background(Color(.windowBackgroundColor))
-        .alert("清空垃圾箱", isPresented: $panelState.showEmptyTrashAlert) {
-            Button("取消", role: .cancel) {}
-            Button("清空", role: .destructive) {
-                library.emptyTrash()
-                state.selectedMeetingId = nil
-            }
-        } message: {
-            Text("将永久删除垃圾箱中的 \(library.trashedMeetings.count) 场会议（含音频与转写），不可恢复。")
+    }
+
+    // MARK: - 批量操作辅助
+
+    private func batchSoftDelete(_ ids: Set<UUID>) {
+        guard !ids.isEmpty else { return }
+        ids.forEach { library.deleteMeeting($0) }
+        clearSelection()   // C4
+    }
+
+    private func clearSelection() {
+        state.selectedMeetingIds = []
+        state.selectionAnchor = nil
+    }
+
+    private func reconcileSelection() {
+        // C1：library.meetings 变化后清理失效的选中状态
+        let valid = state.selectedMeetingIds.filter { library.meeting(id: $0) != nil }
+        state.selectedMeetingIds = valid
+        if let sid = state.selectedMeetingId, library.meeting(id: sid) == nil {
+            state.selectedMeetingId = nil
         }
     }
 }
@@ -424,13 +513,45 @@ typealias MeetingRowState = RenameState
 
 struct MeetingRowButton: View {
     let meeting: Meeting
-    let isSelected: Bool
+    var isSelected: Bool = false     // 在选中集内
+    var isPrimary: Bool = false      // 是详情页主选中（更深色）
     let isTrash: Bool
-    let action: () -> Void
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+    let meetings: [Meeting]          // 当前列表（Shift 区间计算用）
     @StateObject private var rowState = MeetingRowState()
 
+    // B4：点击时读 modifier flags 决定选择语义
+    private func handleTap() {
+        let flags = NSEvent.modifierFlags
+        if flags.contains(.shift), let anchor = state.selectionAnchor,
+           let aIdx = meetings.firstIndex(where: { $0.id == anchor }),
+           let cIdx = meetings.firstIndex(where: { $0.id == meeting.id }) {
+            let lo = min(aIdx, cIdx); let hi = max(aIdx, cIdx)
+            state.selectedMeetingIds = Set(meetings[lo...hi].map(\.id))
+            state.selectedMeetingId = meeting.id    // C3
+        } else if flags.contains(.command) {
+            if state.selectedMeetingIds.contains(meeting.id) {
+                state.selectedMeetingIds.remove(meeting.id)
+            } else {
+                state.selectedMeetingIds.insert(meeting.id)
+                state.selectedMeetingId = meeting.id
+            }
+            state.selectionAnchor = meeting.id
+        } else {
+            state.selectedMeetingIds = [meeting.id]
+            state.selectionAnchor = meeting.id
+            state.selectedMeetingId = meeting.id
+        }
+    }
+
+    // B3+C2：右键行的操作目标集
+    private var contextTargetIds: Set<UUID> {
+        state.selectedMeetingIds.contains(meeting.id) ? state.selectedMeetingIds : [meeting.id]
+    }
+
     var body: some View {
-        Button(action: action) {
+        Button(action: handleTap) {
             VStack(alignment: .leading, spacing: 3) {
                 if rowState.isRenaming {
                     TextField("", text: $rowState.text, onCommit: commitRename)
@@ -491,32 +612,65 @@ struct MeetingRowButton: View {
             }
             .padding(.horizontal, 10).padding(.vertical, 8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? Color.accentColor : Color.clear))
+            .background(RoundedRectangle(cornerRadius: 7).fill(
+                isPrimary ? Color.accentColor : (isSelected ? Color.accentColor.opacity(0.35) : Color.clear)
+            ))
         }
         .buttonStyle(.plain)
+        // B3 拖放：draggable 挂在 label 容器上（直接挂 Button 时 macOS 有时不触发）
+        .draggable(makeDragPayload())
         .contextMenu {
+            let targets = contextTargetIds
+            let n = targets.count
             if isTrash {
-                Button("恢复") { MeetingLibrary.shared.restoreMeeting(meeting.id) }
-                Divider()
-                Button("永久删除", role: .destructive) {
-                    MeetingLibrary.shared.permanentlyDeleteMeeting(meeting.id)
+                if n > 1 {
+                    Button("恢复（\(n) 场）") { targets.forEach { library.restoreMeeting($0) }; clear() }
+                    Divider()
+                    // ⑨：批量永久删除弹确认
+                    Button("永久删除（\(n) 场）…", role: .destructive) {
+                        state.pendingPermanentDeleteIds = targets
+                        state.showBatchPermanentDeleteAlert = true
+                    }
+                } else {
+                    Button("恢复") { library.restoreMeeting(meeting.id) }
+                    Divider()
+                    Button("永久删除", role: .destructive) { library.permanentlyDeleteMeeting(meeting.id) }
                 }
             } else {
-                Button("重命名") {
-                    rowState.text = meeting.title
-                    rowState.isRenaming = true
+                if n == 1 {
+                    Button("重命名") { rowState.text = meeting.title; rowState.isRenaming = true }
+                    Button("导出 Markdown") { library.exportMeeting(meeting) }
+                    Divider()
                 }
-                Button("导出 Markdown") { MeetingLibrary.shared.exportMeeting(meeting) }
+                // B3+C2 右键「移动到」
+                let moveLabel = n > 1 ? "移动 \(n) 场会议到" : "移动到"
+                Menu(moveLabel) {
+                    Button("未分类") { targets.forEach { library.moveMeeting($0, toFolder: nil) }; clear() }
+                    Divider()
+                    ForEach(library.folders) { folder in
+                        Button(folder.name) { targets.forEach { library.moveMeeting($0, toFolder: folder.id) }; clear() }
+                    }
+                }
+                .disabled(library.folders.isEmpty)
                 Divider()
-                Button("移入垃圾箱", role: .destructive) {
-                    MeetingLibrary.shared.deleteMeeting(meeting.id)
+                let deleteLabel = n > 1 ? "移入垃圾箱（\(n) 场）" : "移入垃圾箱"
+                Button(deleteLabel, role: .destructive) {
+                    targets.forEach { library.deleteMeeting($0) }; clear()
                 }
             }
         }
     }
 
+    private func makeDragPayload() -> String {
+        let ids = state.selectedMeetingIds.contains(meeting.id)
+            ? state.selectedMeetingIds : [meeting.id]
+        return ids.map(\.uuidString).joined(separator: ",")
+    }
+
+    private func clear() { state.selectedMeetingIds = []; state.selectionAnchor = nil }   // C4
+
     private func commitRename() {
-        MeetingLibrary.shared.renameMeeting(meeting.id, to: rowState.text)
+        library.renameMeeting(meeting.id, to: rowState.text)
         rowState.isRenaming = false
     }
 }
