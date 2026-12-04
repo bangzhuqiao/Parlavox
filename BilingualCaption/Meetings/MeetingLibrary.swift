@@ -463,15 +463,9 @@ final class MeetingLibrary: ObservableObject {
 
     private func saveIndex() {
         guard let data = try? JSONEncoder().encode(meetings) else { return }
-        // 原子写：先写临时文件再 rename，防崩溃时留半截索引
-        let tmp = indexFile.appendingPathExtension("tmp")
-        do {
-            try data.write(to: tmp, options: .atomic)
-            _ = try FileManager.default.replaceItemAt(indexFile, withItemAt: tmp)
-        } catch {
-            NSLog("[Parlavox] saveIndex failed: %@", error.localizedDescription)
-            try? FileManager.default.removeItem(at: tmp)
-        }
+        // .atomic：系统写临时文件再 rename，首次创建和覆盖都安全
+        do { try data.write(to: indexFile, options: .atomic) }
+        catch { NSLog("[Parlavox] saveIndex failed: %@", error.localizedDescription) }
     }
 
     private func loadIndex() {
