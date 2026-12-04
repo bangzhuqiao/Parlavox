@@ -435,8 +435,10 @@ final class MeetingLibrary: ObservableObject {
         guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
         var all = loadSummaries(meetingId: meetingId)
         all[type] = content
+        // per-key 合并（重新生成一种不丢其他类型）——勿改为整体覆盖写
         if let data = try? JSONEncoder().encode(all) {
-            try? data.write(to: summaryURL(meetings[idx]))
+            do { try data.write(to: summaryURL(meetings[idx]), options: .atomic) }
+            catch { NSLog("[Parlavox] summary.json 写入失败: %@", error.localizedDescription) }
         }
         summariesCache[meetingId] = all
         meetings[idx].hasSummary = true

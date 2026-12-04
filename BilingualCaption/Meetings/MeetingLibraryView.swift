@@ -1007,7 +1007,7 @@ struct MeetingSummaryTab: View {
                         .font(.caption2).buttonStyle(.plain).foregroundColor(.accentColor)
                 }
 
-                // 5 种总结类型
+                // 6 种总结类型
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(SummaryType.allCases, id: \.self) { type in
