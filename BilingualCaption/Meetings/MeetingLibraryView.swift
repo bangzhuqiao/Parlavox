@@ -561,7 +561,7 @@ struct MeetingDetailView: View {
 
     private func saveNoteIfNeeded() {
         guard s.noteDirty else { return }
-        library.saveUserNote(meetingId: meeting.id, text: s.noteBody)
+        library.saveUserNoteDebounced(meetingId: meeting.id, text: s.noteBody)
         s.noteDirty = false
     }
 }
@@ -789,7 +789,7 @@ struct MeetingTranscriptEditorView: View {
                 VStack(alignment: .leading, spacing: 14) {
                     ForEach(editorState.segments.indices, id: \.self) { i in
                         MeetingSegmentEditorRow(segment: $editorState.segments[i]) {
-                            library.saveTranscript(meetingId: meeting.id, segments: editorState.segments)
+                            library.saveTranscriptDebounced(meetingId: meeting.id, segments: editorState.segments)
                         }
                     }
                     Color.clear.frame(height: 20)

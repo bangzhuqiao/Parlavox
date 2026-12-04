@@ -23,6 +23,12 @@ final class MeetingLibrary: ObservableObject {
     private let indexFile: URL
     private let foldersFile: URL
 
+    // MARK: 防抖落盘（转写编辑器逐键击触发）
+    private var transcriptDebounce: Task<Void, Never>?
+    private var pendingTranscript: (meetingId: UUID, segments: [NoteSegment])?
+    private var noteDebounce: Task<Void, Never>?
+    private var pendingNote: (meetingId: UUID, text: String)?
+
     var activeMeetings: [Meeting] {
         meetings.filter { !$0.isDeleted }.sorted { $0.date > $1.date }
     }
@@ -47,6 +53,12 @@ final class MeetingLibrary: ObservableObject {
         try? FileManager.default.createDirectory(at: baseDir, withIntermediateDirectories: true)
         loadFolders()
         loadIndex()
+        // App 退出前 flush 所有 pending 防抖写盘，防止最后一秒编辑丢失
+        NotificationCenter.default.addObserver(forName: NSApplication.willTerminateNotification,
+                                               object: nil, queue: .main) { [weak self] _ in
+            self?.flushTranscriptNow()
+            self?.flushUserNoteNow()
+        }
     }
 
     // MARK: - Bundle 路径
@@ -181,6 +193,58 @@ final class MeetingLibrary: ObservableObject {
         writeTranscript(meetings[idx], segments: segments)
         meetings[idx].hasTranscript = !segments.isEmpty
         meetings[idx].segmentCount = segments.count
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    /// 转写编辑器专用：内存态立即更新，落盘延迟 1s（防止逐键击频繁 IO）。
+    /// 声纹回填、批量操作请用 saveTranscript（立即落盘）。
+    func saveTranscriptDebounced(meetingId: UUID, segments: [NoteSegment]) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        // 内存态立即更新，UI 读到的永远是最新值
+        meetings[idx].hasTranscript = !segments.isEmpty
+        meetings[idx].segmentCount = segments.count
+        // 记录 pending，重置计时器
+        pendingTranscript = (meetingId, segments)
+        transcriptDebounce?.cancel()
+        transcriptDebounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.flushTranscriptNow() }
+        }
+    }
+
+    func flushTranscriptNow() {
+        guard let p = pendingTranscript else { return }
+        pendingTranscript = nil
+        transcriptDebounce?.cancel()
+        transcriptDebounce = nil
+        guard let idx = meetings.firstIndex(where: { $0.id == p.meetingId }) else { return }
+        writeTranscript(meetings[idx], segments: p.segments)
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
+    }
+
+    /// 手记专用：内存态立即更新，落盘延迟 1s。
+    func saveUserNoteDebounced(meetingId: UUID, text: String) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].hasUserNote = !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        pendingNote = (meetingId, text)
+        noteDebounce?.cancel()
+        noteDebounce = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            await MainActor.run { self?.flushUserNoteNow() }
+        }
+    }
+
+    func flushUserNoteNow() {
+        guard let p = pendingNote else { return }
+        pendingNote = nil
+        noteDebounce?.cancel()
+        noteDebounce = nil
+        guard let idx = meetings.firstIndex(where: { $0.id == p.meetingId }) else { return }
+        try? p.text.write(to: userNoteURL(meetings[idx]), atomically: true, encoding: .utf8)
         saveMeetingMeta(meetings[idx])
         saveIndex()
     }
