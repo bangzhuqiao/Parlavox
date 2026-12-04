@@ -29,9 +29,11 @@ final class AudioFileRecorder {
         guard let dir = currentSessionDir else { return }
         let url = dir.appendingPathComponent("audio_raw.wav")
         if audioFile == nil {
-            audioFile = try? AVAudioFile(forWriting: url, settings: buffer.format.settings)
+            do { audioFile = try AVAudioFile(forWriting: url, settings: buffer.format.settings) }
+            catch { NSLog("[Parlavox] FLACRecorder: 无法创建音频文件 %@", error.localizedDescription) }
         }
-        try? audioFile?.write(from: buffer)
+        do { try audioFile?.write(from: buffer) }
+        catch { NSLog("[Parlavox] FLACRecorder: 写音频帧失败 %@", error.localizedDescription) }
     }
 
     func stopSession() {

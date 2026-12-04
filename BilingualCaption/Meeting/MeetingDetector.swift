@@ -96,7 +96,8 @@ final class MeetingDetector: ObservableObject {
         alert.alertStyle = .informational
         if alert.runModal() == .alertFirstButtonReturn {
             Task {
-                try? await captureManager?.startRecording()
+                do { try await captureManager?.startRecording() }
+                catch { NSLog("[Parlavox] MeetingDetector 自动录制启动失败: %@", error.localizedDescription) }
                 NSApp.activate(ignoringOtherApps: true)
             }
         }

@@ -109,9 +109,11 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
                 download: false
             )
             whisperKit = try await WhisperKit(config)
-            _ = try? await whisperKit?.transcribe(
-                audioArray: [Float](repeating: 0, count: Int(sampleRate)),
-                decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+            do {
+                _ = try await whisperKit?.transcribe(
+                    audioArray: [Float](repeating: 0, count: Int(sampleRate)),
+                    decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+            } catch { NSLog("[Parlavox] Whisper 内置预热失败: %@", error.localizedDescription) }
             actuallyLoadedModelId = Self.bundledModelId
             isRunning = true
             return
@@ -128,9 +130,11 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         }
         // CoreML 首次专门化很慢（实测 10-60s），先用 1s 静音预推理，
         // "加载完成"才是真的能用；这期间由 SF 兜底
-        _ = try? await whisperKit?.transcribe(
-            audioArray: [Float](repeating: 0, count: Int(sampleRate)),
-            decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+        do {
+            _ = try await whisperKit?.transcribe(
+                audioArray: [Float](repeating: 0, count: Int(sampleRate)),
+                decodeOptions: DecodingOptions(task: .transcribe, language: "en"))
+        } catch { NSLog("[Parlavox] Whisper 网络模型预热失败: %@", error.localizedDescription) }
         actuallyLoadedModelId = modelName
         isRunning = true
     }
