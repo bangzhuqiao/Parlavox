@@ -556,6 +556,24 @@ final class MeetingLibrary: ObservableObject {
         saveIndex()
     }
 
+    // MARK: - 客户关联
+
+    /// 关联/解绑客户（nil = 解除关联）
+    func assignCustomer(_ meetingId: UUID, to customerId: UUID?) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return }
+        meetings[idx].customerId = customerId
+        saveMeetingMeta(meetings[idx]); saveIndex()
+    }
+
+    /// 删除客户时批量解绑（照 deleteFolder 的"置 nil 不删内容"语义）
+    func unbindCustomerEverywhere(_ customerId: UUID) {
+        for i in meetings.indices where meetings[i].customerId == customerId {
+            meetings[i].customerId = nil
+            saveMeetingMeta(meetings[i])
+        }
+        saveIndex()
+    }
+
     // MARK: - 导出
 
     enum MeetingExportFormat: String, CaseIterable, Identifiable {

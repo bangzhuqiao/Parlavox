@@ -14,8 +14,10 @@ final class MeetingLibraryViewState: ObservableObject {
     static let uncategorizedId = UUID(uuidString: "00000000-0000-0000-0000-000000000098")!
 
     @Published var selectedFolderId: UUID? = nil
+    @Published var selectedCustomerId: UUID? = nil
     @Published var selectedMeetingId: UUID? = nil   // 详情页始终跟随"最后点击的那场"
     @Published var showNewFolder = false
+    @Published var showNewCustomer = false
 
     // 多选（B4）：selectedMeetingIds 驱动行高亮；selectionAnchor 用于 Shift 区间计算
     @Published var selectedMeetingIds: Set<UUID> = []
@@ -48,11 +50,15 @@ struct MeetingLibraryView: View {
         .sheet(isPresented: $state.showNewFolder) {
             LibraryNewFolderSheet(library: library, isPresented: $state.showNewFolder)
         }
+        .sheet(isPresented: $state.showNewCustomer) {
+            LibraryNewCustomerSheet(isPresented: $state.showNewCustomer)
+        }
         // 录音停止/离线转写入库后：toast 点「查看」跳到会议库时，新会议自动选中，
         // 不用在列表里翻（v2 评审发现）
         .onChange(of: library.lastCreatedMeetingId) { _, newId in
             guard let newId else { return }
             state.selectedFolderId = nil
+            state.selectedCustomerId = nil
             state.selectedMeetingId = newId
         }
     }
@@ -69,6 +75,7 @@ private func parseDragPayload(_ payload: [String]) -> [UUID] {
 struct LibraryFolderPanel: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject var state: MeetingLibraryViewState
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -90,7 +97,7 @@ struct LibraryFolderPanel: View {
                         icon: "tray.full.fill", name: "全部会议",
                         count: library.activeMeetings.count,
                         color: .accentColor, isSelected: state.selectedFolderId == nil
-                    ) { state.selectedFolderId = nil; state.selectedMeetingId = nil }
+                    ) { state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                     // 全部会议不设 dropDestination（无意义）
 
                     LibraryFolderButton(
@@ -98,7 +105,7 @@ struct LibraryFolderPanel: View {
                         count: library.meetings(inFolder: nil).count,
                         color: .secondary,
                         isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
-                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedMeetingId = nil }
+                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                     .dropDestination(for: String.self) { payload, _ in
                         parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
                         state.selectedMeetingIds = []; state.selectionAnchor = nil
@@ -119,12 +126,29 @@ struct LibraryFolderPanel: View {
                         count: library.trashedMeetings.count,
                         color: library.trashedMeetings.isEmpty ? .secondary : .red,
                         isSelected: state.selectedFolderId == NoteFolder.trashId
-                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedMeetingId = nil }
+                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                     .dropDestination(for: String.self) { payload, _ in
                         // 拖到垃圾箱 = 软删（可恢复），不弹确认
                         parseDragPayload(payload).forEach { library.deleteMeeting($0) }
                         state.selectedMeetingIds = []; state.selectionAnchor = nil
                         return true
+                    }
+
+                    // MARK: 客户区
+                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
+
+                    HStack {
+                        Text("客户").font(.caption).foregroundColor(.secondary)
+                        Spacer()
+                        Button { state.showNewCustomer = true } label: {
+                            Image(systemName: "person.badge.plus").foregroundColor(.secondary)
+                        }
+                        .buttonStyle(.plain).help("新建客户")
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 2)
+
+                    ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
+                        LibraryCustomerRow(customer: customer, library: library, state: state, customerLibrary: customerLibrary)
                     }
                 }
                 .padding(.vertical, 6).padding(.horizontal, 4)
@@ -166,7 +190,7 @@ struct LibraryFolderRow: View {
                     count: library.meetings(inFolder: folder.id).count,
                     color: .accentColor,
                     isSelected: state.selectedFolderId == folder.id
-                ) { state.selectedFolderId = folder.id; state.selectedMeetingId = nil }
+                ) { state.selectedFolderId = folder.id; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                 .dropDestination(for: String.self) { payload, _ in
                     parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: folder.id) }
                     state.selectedMeetingIds = []; state.selectionAnchor = nil
@@ -183,6 +207,7 @@ struct LibraryFolderRow: View {
                             library.deleteFolder(folder)
                             if state.selectedFolderId == folder.id {
                                 state.selectedFolderId = nil
+                                state.selectedCustomerId = nil
                                 state.selectedMeetingId = nil
                             }
                         }
@@ -227,6 +252,71 @@ struct LibraryFolderButton: View {
     }
 }
 
+// MARK: - 客户行
+
+private let customerEmerald = Color(hue: 0.15, saturation: 0.50, brightness: 0.38)
+
+typealias LibraryCustomerRowState = RenameState
+
+struct LibraryCustomerRow: View {
+    let customer: Customer
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject var state: MeetingLibraryViewState
+    @ObservedObject var customerLibrary: CustomerLibrary
+    @StateObject private var rowState = LibraryCustomerRowState()
+
+    private var meetingCount: Int {
+        library.activeMeetings.filter { $0.customerId == customer.id }.count
+    }
+
+    var body: some View {
+        Group {
+            if rowState.isRenaming {
+                HStack(spacing: 6) {
+                    Image(systemName: "person.fill").foregroundColor(customerEmerald).frame(width: 18)
+                    TextField("", text: $rowState.text, onCommit: commitRename)
+                        .textFieldStyle(.plain).font(.body)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(customerEmerald.opacity(0.1)))
+            } else {
+                LibraryFolderButton(
+                    icon: "person.fill",
+                    name: customer.name,
+                    count: meetingCount,
+                    color: customerEmerald,
+                    isSelected: state.selectedCustomerId == customer.id
+                ) {
+                    state.selectedCustomerId = customer.id
+                    state.selectedFolderId = nil
+                    state.selectedMeetingId = nil
+                }
+                .contextMenu {
+                    Button("重命名") {
+                        rowState.text = customer.name
+                        rowState.isRenaming = true
+                    }
+                    Divider()
+                    // G2：删除客户时清理选中态（照 deleteFolder 模式）
+                    Button("删除客户", role: .destructive) {
+                        customerLibrary.deleteCustomer(customer)
+                        if state.selectedCustomerId == customer.id {
+                            state.selectedCustomerId = nil
+                            state.selectedMeetingId = nil
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func commitRename() {
+        let name = rowState.text.trimmingCharacters(in: .whitespaces)
+        if !name.isEmpty { customerLibrary.renameCustomer(customer, to: name) }
+        rowState.isRenaming = false
+    }
+}
+
 // MARK: - 列2：会议列表
 
 final class MeetingListPanelState: ObservableObject {
@@ -241,11 +331,15 @@ final class MeetingListPanelState: ObservableObject {
 struct MeetingListPanel: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject var state: MeetingLibraryViewState
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
     @StateObject private var panelState = MeetingListPanelState()
 
     var isTrash: Bool { state.selectedFolderId == NoteFolder.trashId }
 
     var meetings: [Meeting] {
+        if let cid = state.selectedCustomerId {
+            return library.activeMeetings.filter { $0.customerId == cid }
+        }
         if isTrash { return library.trashedMeetings }
         if state.selectedFolderId == nil { return library.activeMeetings }
         if state.selectedFolderId == MeetingLibraryViewState.uncategorizedId { return library.meetings(inFolder: nil) }
@@ -253,6 +347,9 @@ struct MeetingListPanel: View {
     }
 
     var panelTitle: String {
+        if let cid = state.selectedCustomerId {
+            return customerLibrary.customers.first { $0.id == cid }?.name ?? "客户"
+        }
         if isTrash { return "垃圾箱" }
         guard let fid = state.selectedFolderId else { return "全部会议" }
         if fid == MeetingLibraryViewState.uncategorizedId { return "未分类" }
@@ -295,6 +392,7 @@ struct MeetingListPanel: View {
             }
             .onChange(of: library.meetings) { _, _ in reconcileSelection() }
             .onChange(of: state.selectedFolderId) { _, _ in clearSelection() }
+            .onChange(of: state.selectedCustomerId) { _, _ in clearSelection() }  // G1：切客户清多选
             .onChange(of: panelState.searchQuery) { _, q in if !q.isEmpty { clearSelection() } }
             .alert("清空垃圾箱", isPresented: $panelState.showEmptyTrashAlert) {
                 Button("取消", role: .cancel) {}
@@ -521,6 +619,7 @@ struct MeetingRowButton: View {
     @ObservedObject var state: MeetingLibraryViewState
     let meetings: [Meeting]          // 当前列表（Shift 区间计算用）
     @StateObject private var rowState = MeetingRowState()
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
 
     // B4：点击时读 modifier flags 决定选择语义
     private func handleTap() {
@@ -606,6 +705,14 @@ struct MeetingRowButton: View {
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Capsule().fill(markAmber.opacity(0.15)))
                             .foregroundColor(markAmber)
+                    }
+                    if let cid = meeting.customerId,
+                       let customerName = customerLibrary.customers.first(where: { $0.id == cid })?.name {
+                        Text(customerName)
+                            .font(.caption2)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(customerEmerald.opacity(0.15)))
+                            .foregroundColor(customerEmerald)
                     }
                 }
                 .font(.caption2)
@@ -755,6 +862,7 @@ struct MeetingDetailView: View {
     var onJumpConsumed: (() -> Void)? = nil            // C2: 消费后回调置 nil
     @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var s = MeetingDetailState()
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
 
     var sourceLabel: String {
         switch meeting.source {
@@ -905,6 +1013,16 @@ struct MeetingDetailView: View {
                             Button(folder.name) { library.moveMeeting(meeting.id, toFolder: folder.id) }
                         }
                     } label: { Label("移动到", systemImage: "folder") }
+                }
+
+                if !customerLibrary.customers.isEmpty {
+                    Menu {
+                        Button("无关联") { library.assignCustomer(meeting.id, to: nil) }
+                        Divider()
+                        ForEach(customerLibrary.customers.filter { $0.id != meeting.customerId }) { c in
+                            Button(c.name) { library.assignCustomer(meeting.id, to: c.id) }
+                        }
+                    } label: { Label("关联客户", systemImage: "person") }
                 }
 
             }
@@ -1849,6 +1967,37 @@ struct LibraryNewFolderSheet: View {
         let name = input.name.trimmingCharacters(in: .whitespaces)
         guard !name.isEmpty else { return }
         _ = library.createFolder(name: name)
+        isPresented = false
+    }
+}
+
+// MARK: - 新建客户
+
+final class LibraryNewCustomerInputState: ObservableObject { @Published var name = "" }
+
+struct LibraryNewCustomerSheet: View {
+    @Binding var isPresented: Bool
+    @StateObject private var input = LibraryNewCustomerInputState()
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
+
+    var body: some View {
+        VStack(spacing: 20) {
+            Text("新建客户").font(.headline)
+            TextField("客户名称", text: $input.name).textFieldStyle(.roundedBorder).onSubmit { create() }
+            HStack(spacing: 12) {
+                Button("取消") { isPresented = false }.keyboardShortcut(.cancelAction)
+                Button("创建", action: create).buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(input.name.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        }
+        .padding(24).frame(width: 300)
+    }
+
+    private func create() {
+        let name = input.name.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return }
+        customerLibrary.addCustomer(name: name)
         isPresented = false
     }
 }

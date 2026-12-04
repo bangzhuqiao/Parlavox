@@ -25,6 +25,7 @@ struct Meeting: Identifiable, Codable, Equatable {
     var durationSeconds: Int
     var languageMode: String
     var folderId: UUID?            // nil = 未分类；仅逻辑分组
+    var customerId: UUID?          // nil = 未关联客户；仅逻辑关联
     var tags: [String]
     var isDeleted: Bool
     var deletedAt: Date?
@@ -51,6 +52,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         durationSeconds: Int,
         languageMode: String,
         folderId: UUID? = nil,
+        customerId: UUID? = nil,
         tags: [String] = [],
         isDeleted: Bool = false,
         deletedAt: Date? = nil,
@@ -73,6 +75,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         self.durationSeconds = durationSeconds
         self.languageMode = languageMode
         self.folderId = folderId
+        self.customerId = customerId
         self.tags = tags
         self.isDeleted = isDeleted
         self.deletedAt = deletedAt
@@ -100,6 +103,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         durationSeconds = try c.decode(Int.self, forKey: .durationSeconds)
         languageMode    = try c.decode(String.self, forKey: .languageMode)
         folderId        = try c.decodeIfPresent(UUID.self, forKey: .folderId)
+        customerId      = try c.decodeIfPresent(UUID.self, forKey: .customerId)
         tags            = try c.decode([String].self, forKey: .tags)
         isDeleted       = try c.decode(Bool.self, forKey: .isDeleted)
         deletedAt       = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
