@@ -66,6 +66,7 @@ struct MeetingLibraryView: View {
         HStack(spacing: 0) {
             LibraryFolderPanel(library: library, state: state)
                 .frame(width: displayLeftWidth)
+                .zIndex(1)   // handle 悬浮在 ColumnDivider 上方
 
             ColumnDivider(
                 onDrag: { delta in layout.leftDraft = clampLeftWidth((layout.leftDraft ?? displayLeftWidth) + delta) },
@@ -128,35 +129,16 @@ struct LibraryFolderPanel: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 面板头部（折叠/展开两态）
-            if leftCollapsed {
-                HStack(spacing: 6) {
-                    Button { state.showNewFolder = true } label: {
-                        Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain).help("新建文件夹")
-                    Button { leftCollapsed = false } label: {
-                        Image(systemName: "sidebar.right").foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain).help("展开侧栏")
+            // 头部：折叠时只保留新建文件夹按钮居中；展开时正常标题布局
+            HStack {
+                if !leftCollapsed { Text("会议库").font(.headline) }
+                Spacer()
+                Button { state.showNewFolder = true } label: {
+                    Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
                 }
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 8).padding(.vertical, 10)
-            } else {
-                HStack {
-                    Text("会议库").font(.headline)
-                    Spacer()
-                    Button { state.showNewFolder = true } label: {
-                        Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain).help("新建文件夹")
-                    Button { leftCollapsed = true } label: {
-                        Image(systemName: "sidebar.left").foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain).help("折叠侧栏")
-                }
-                .padding(.horizontal, 12).padding(.vertical, 10)
+                .buttonStyle(.plain).help("新建文件夹")
             }
+            .padding(.horizontal, leftCollapsed ? 8 : 12).padding(.vertical, 10)
 
             Divider()
 
@@ -226,11 +208,28 @@ struct LibraryFolderPanel: View {
                 }
                 .padding(.vertical, 6).padding(.horizontal, leftCollapsed ? 2 : 4)
             }
-
-            Spacer(minLength: 0)
+            .frame(maxHeight: .infinity)   // 保证 ScrollView 填满剩余高度，图标不消失
         }
+        .frame(maxHeight: .infinity)
         .background(Color.secondary.opacity(0.04))
-        // ⌥⌘S 折叠/展开快捷键
+        // 折叠/展开 handle：悬浮在右侧边框
+        .overlay(alignment: .trailing) {
+            Button { leftCollapsed.toggle() } label: {
+                Image(systemName: leftCollapsed ? "chevron.right" : "chevron.left")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundColor(.secondary)
+                    .frame(width: 14, height: 36)
+                    .background(
+                        RoundedRectangle(cornerRadius: 5)
+                            .fill(Color(NSColor.controlBackgroundColor))
+                            .shadow(color: .black.opacity(0.12), radius: 2, x: 1, y: 0)
+                    )
+            }
+            .buttonStyle(.plain)
+            .offset(x: 10)
+            .help(leftCollapsed ? "展开侧栏 ⌥⌘S" : "折叠侧栏 ⌥⌘S")
+        }
+        // ⌥⌘S 快捷键
         .background(
             Button("") { leftCollapsed.toggle() }
                 .keyboardShortcut("s", modifiers: [.option, .command])
