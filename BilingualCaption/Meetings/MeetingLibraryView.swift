@@ -321,6 +321,13 @@ struct MeetingRowButton: View {
                             .background(Capsule().fill(Color.orange.opacity(0.15)))
                             .foregroundColor(.orange)
                     }
+                    if meeting.hasCorrected {
+                        Text("已校正")
+                            .font(.caption2)
+                            .padding(.horizontal, 4).padding(.vertical, 1)
+                            .background(Capsule().fill(Color.green.opacity(0.15)))
+                            .foregroundColor(.green)
+                    }
                 }
                 .font(.caption2)
                 .foregroundColor(isSelected ? .white.opacity(0.65) : .secondary)
@@ -370,6 +377,7 @@ final class MeetingDetailState: ObservableObject {
     enum TranscriptViewMode: String, CaseIterable {
         case segments  = "逐段"
         case bySpeaker = "按发言人"
+        case corrected = "离线校正"
     }
     @Published var activeTab: Tab = .transcript
     @Published var transcriptViewMode: TranscriptViewMode = .segments
@@ -507,8 +515,8 @@ struct MeetingDetailView: View {
                             }
                         }
                         .pickerStyle(.segmented)
-                        .frame(width: 160)
-                        .help("「逐段」保留原始分段；「按发言人」连续同一说话人合并显示（不修改数据）")
+                        .frame(width: 230)
+                        .help("「逐段」原始分段；「按发言人」合并显示（不改数据）；「离线校正」大模型重转写+声纹分人（独立产物）")
                         Spacer()
                     }
                     .padding(.horizontal, 16).padding(.vertical, 6)
@@ -821,7 +829,9 @@ struct MeetingTranscriptEditorView: View {
 
     var body: some View {
         ScrollView {
-            if editorState.segments.isEmpty {
+            if viewMode == .corrected {
+                correctedContent
+            } else if editorState.segments.isEmpty {
                 VStack(spacing: 12) {
                     Image(systemName: "text.alignleft").font(.system(size: 36)).foregroundColor(.secondary)
                     Text("没有转写内容").foregroundColor(.secondary)
@@ -861,11 +871,110 @@ struct MeetingTranscriptEditorView: View {
                 .padding(16)
             }
         }
+        .onAppear { if viewMode == .corrected { reloadCorrected() } }
+        .onChange(of: meeting.hasCorrected) { _, _ in
+            if viewMode == .corrected { reloadCorrected() }
+        }
+    }
+
+    // MARK: - 离线校正版（corrected.json，只读展示）
+
+    private func reloadCorrected() {
+        editorState.correctedSegments = library.loadCorrected(meetingId: meeting.id)
+    }
+
+    @ViewBuilder
+    private var correctedContent: some View {
+        if let segs = editorState.correctedSegments, !segs.isEmpty {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack {
+                    Text("离线校正版 · 大模型重转写 + 声纹分人")
+                        .font(.caption).foregroundColor(.secondary)
+                    Spacer()
+                    CorrectionButton(meeting: meeting, compact: true)
+                }
+                ForEach(Array(segs.enumerated()), id: \.offset) { _, seg in
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(seg.speaker).font(.caption.bold()).foregroundColor(.secondary)
+                            Text(seg.displayTimestamp).font(.caption2).foregroundStyle(.tertiary)
+                        }
+                        Text(seg.originalText).font(.body)
+                        if let t = seg.translatedText, !t.isEmpty {
+                            Text(t).font(.body).foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(RoundedRectangle(cornerRadius: 8).fill(Color.secondary.opacity(0.06)))
+                }
+                Color.clear.frame(height: 20)
+            }
+            .padding(16)
+        } else {
+            // 尚未生成：说明 + 生成入口
+            VStack(spacing: 12) {
+                Image(systemName: "waveform.badge.magnifyingglass")
+                    .font(.system(size: 36)).foregroundColor(.secondary)
+                if meeting.hasAudio {
+                    Text("用更大的模型重新识别本场录音，生成高质量校正版")
+                        .foregroundColor(.secondary)
+                    Text("原始转写保留不动；校正版含声纹分人，按需手动生成")
+                        .font(.caption).foregroundColor(.secondary)
+                    CorrectionButton(meeting: meeting, compact: false)
+                } else {
+                    Text("此会议无音频，无法离线校正").foregroundColor(.secondary)
+                    Text("文件转写等无音频来源的会议没有校正原料")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.top, 60)
+        }
+    }
+}
+
+/// 离线校正生成按钮（含进行中进度与错误提示）。
+/// 独立组件：空状态和已生成页的「重新生成」共用。
+struct CorrectionButton: View {
+    let meeting: Meeting
+    var compact: Bool = false
+    @ObservedObject private var service = OfflineCorrectionService.shared
+
+    private var isWorking: Bool { service.workingMeetingId == meeting.id }
+
+    var body: some View {
+        if isWorking {
+            HStack(spacing: 8) {
+                ProgressView().controlSize(.small)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(service.stageText).font(.caption)
+                    ProgressView(value: service.progress).frame(width: compact ? 120 : 200)
+                }
+            }
+        } else {
+            VStack(alignment: compact ? .trailing : .center, spacing: 4) {
+                Button {
+                    Task { await service.generateCorrected(for: meeting) }
+                } label: {
+                    Label(compact ? "重新生成" : "生成离线校正版",
+                          systemImage: "waveform.badge.magnifyingglass")
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(compact ? .mini : .regular)
+                .disabled(service.workingMeetingId != nil)
+                .help("使用 \(service.bestAvailableModelDisplayName) 模型重转写，含声纹分人；原始转写不动")
+                if let err = service.errorMessage {
+                    Text(err).font(.caption).foregroundColor(.red)
+                }
+            }
+        }
     }
 }
 
 final class MeetingTranscriptEditorState: ObservableObject {
     @Published var segments: [NoteSegment]
+    @Published var correctedSegments: [NoteSegment]?
     init(segments: [NoteSegment]) { self.segments = segments }
 }
 

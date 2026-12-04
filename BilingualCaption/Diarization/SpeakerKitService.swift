@@ -17,6 +17,9 @@ final class SpeakerKitService: ObservableObject {
 
     private var kit: SpeakerKit?
     private var loadTask: Task<Void, Never>?
+    /// 一次性分离回调（按路径）：离线校正等独立调用方用，
+    /// 命中时优先于全局 onDiarizationResult——不进录音会话的路由校验
+    private var oneShotCompletions: [String: ([SpeakerTurn]?) -> Void] = [:]
 
     private init() {}
 
@@ -58,9 +61,12 @@ final class SpeakerKitService: ObservableObject {
     // MARK: - Diarize
 
     /// 读取录音文件 → Float 样本 → SpeakerKit 推理 → 转换为 [SpeakerTurn] 回调
-    func diarize(audioPath: String, numSpeakers: Int? = nil) {
+    func diarize(audioPath: String, numSpeakers: Int? = nil,
+                 oneShot completion: (([SpeakerTurn]?) -> Void)? = nil) {
+        if let completion { oneShotCompletions[audioPath] = completion }
         guard isReady, let kit else {
             statusMessage = "SpeakerKit 未就绪，跳过说话人分离"
+            if let cb = oneShotCompletions.removeValue(forKey: audioPath) { cb(nil) }
             onDiarizationError?(audioPath)
             return
         }
@@ -78,9 +84,14 @@ final class SpeakerKitService: ObservableObject {
                     )
                 }
                 self.statusMessage = "SpeakerKit ✅ 识别到 \(Set(turns.map(\.label)).count) 个说话人"
-                self.onDiarizationResult?(audioPath, turns)
+                if let cb = self.oneShotCompletions.removeValue(forKey: audioPath) {
+                    cb(turns)
+                } else {
+                    self.onDiarizationResult?(audioPath, turns)
+                }
             } catch {
                 self.statusMessage = "SpeakerKit 推理失败: \(error.localizedDescription)"
+                if let cb = self.oneShotCompletions.removeValue(forKey: audioPath) { cb(nil) }
                 self.onDiarizationError?(audioPath)
             }
         }

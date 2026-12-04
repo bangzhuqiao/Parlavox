@@ -30,6 +30,7 @@ struct Meeting: Identifiable, Codable, Equatable {
     var hasSummary: Bool
     var hasUserNote: Bool
     var speakerCalibrated: Bool    // 声纹是否已回填（决定转写视图是否显示"待校准"）
+    var hasCorrected: Bool         // 是否已生成离线校正版（bundle 内 corrected.json）
     var source: String             // recording / recovery / file / imported-audio / note-migration
     var segmentCount: Int          // 冗余计数，列表展示不用每次读 transcript.json
     var schemaVersion: Int
@@ -50,6 +51,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         hasSummary: Bool = false,
         hasUserNote: Bool = false,
         speakerCalibrated: Bool = false,
+        hasCorrected: Bool = false,
         source: String = MeetingSource.recording,
         segmentCount: Int = 0,
         schemaVersion: Int = 1
@@ -69,9 +71,35 @@ struct Meeting: Identifiable, Codable, Equatable {
         self.hasSummary = hasSummary
         self.hasUserNote = hasUserNote
         self.speakerCalibrated = speakerCalibrated
+        self.hasCorrected = hasCorrected
         self.source = source
         self.segmentCount = segmentCount
         self.schemaVersion = schemaVersion
+    }
+
+    // 自定义解码：hasCorrected 是后加字段，旧 meeting.json 没有它，
+    // 用 decodeIfPresent 兜底 false，避免老数据解码失败
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id              = try c.decode(UUID.self, forKey: .id)
+        dirName         = try c.decode(String.self, forKey: .dirName)
+        title           = try c.decode(String.self, forKey: .title)
+        date            = try c.decode(Date.self, forKey: .date)
+        durationSeconds = try c.decode(Int.self, forKey: .durationSeconds)
+        languageMode    = try c.decode(String.self, forKey: .languageMode)
+        folderId        = try c.decodeIfPresent(UUID.self, forKey: .folderId)
+        tags            = try c.decode([String].self, forKey: .tags)
+        isDeleted       = try c.decode(Bool.self, forKey: .isDeleted)
+        deletedAt       = try c.decodeIfPresent(Date.self, forKey: .deletedAt)
+        hasAudio        = try c.decode(Bool.self, forKey: .hasAudio)
+        hasTranscript   = try c.decode(Bool.self, forKey: .hasTranscript)
+        hasSummary      = try c.decode(Bool.self, forKey: .hasSummary)
+        hasUserNote     = try c.decode(Bool.self, forKey: .hasUserNote)
+        speakerCalibrated = try c.decode(Bool.self, forKey: .speakerCalibrated)
+        hasCorrected    = try c.decodeIfPresent(Bool.self, forKey: .hasCorrected) ?? false
+        source          = try c.decode(String.self, forKey: .source)
+        segmentCount    = try c.decode(Int.self, forKey: .segmentCount)
+        schemaVersion   = try c.decode(Int.self, forKey: .schemaVersion)
     }
 
     static func == (lhs: Meeting, rhs: Meeting) -> Bool { lhs.id == rhs.id }

@@ -75,6 +75,7 @@ final class MeetingLibrary: ObservableObject {
     private func transcriptURL(_ m: Meeting) -> URL { bundleDir(forMeeting: m).appendingPathComponent("transcript.json") }
     private func summaryURL(_ m: Meeting) -> URL    { bundleDir(forMeeting: m).appendingPathComponent("summary.json") }
     private func userNoteURL(_ m: Meeting) -> URL   { bundleDir(forMeeting: m).appendingPathComponent("note.md") }
+    private func correctedURL(_ m: Meeting) -> URL  { bundleDir(forMeeting: m).appendingPathComponent("corrected.json") }
     func audioURL(_ m: Meeting) -> URL              { bundleDir(forMeeting: m).appendingPathComponent("audio.wav") }
 
     private func makeDirName(date: Date, id: UUID) -> String {
@@ -254,6 +255,26 @@ final class MeetingLibrary: ObservableObject {
     /// 声纹回填：用最新 ASR segments 重写 transcript.json（说话人标签已更新）。
     func updateTranscript(meetingId: UUID, fromASR segments: [TranscriptSegment]) {
         saveTranscript(meetingId: meetingId, segments: Self.noteSegments(from: segments))
+    }
+
+    // MARK: - 离线校正版（corrected.json）
+
+    /// 离线校正版是独立产物：大模型重转写 + 声纹分人，原始 transcript.json（原料）不动。
+    func loadCorrected(meetingId: UUID) -> [NoteSegment] {
+        guard let m = meeting(id: meetingId),
+              let data = try? Data(contentsOf: correctedURL(m)),
+              let segs = try? JSONDecoder().decode([NoteSegment].self, from: data) else { return [] }
+        return segs
+    }
+
+    func saveCorrected(meetingId: UUID, segments: [NoteSegment]) {
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }),
+              let data = try? JSONEncoder().encode(segments) else { return }
+        do { try data.write(to: correctedURL(meetings[idx]), options: .atomic) }
+        catch { NSLog("[Parlavox] corrected.json 写入失败: %@", error.localizedDescription); return }
+        meetings[idx].hasCorrected = !segments.isEmpty
+        saveMeetingMeta(meetings[idx])
+        saveIndex()
     }
 
     func markSpeakerCalibrated(_ meetingId: UUID) {
