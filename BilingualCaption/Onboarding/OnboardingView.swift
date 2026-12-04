@@ -78,7 +78,7 @@ struct OnboardingWelcomeStep: View {
                 .foregroundColor(.accentColor)
 
             VStack(spacing: 10) {
-                Text("欢迎使用会议同译助手").font(.largeTitle.bold())
+                Text("欢迎使用 Parlavox").font(.largeTitle.bold())
                 Text("Parlavox").font(.title2).foregroundColor(.secondary)
                 Text("实时双语字幕 · AI 总结 · 本地隐私优先")
                     .font(.body).foregroundColor(.secondary)

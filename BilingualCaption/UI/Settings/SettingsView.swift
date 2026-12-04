@@ -722,7 +722,7 @@ struct AboutSettingsView: View {
         VStack(spacing: 20) {
             Spacer()
             Image(systemName: "mic.circle.fill").font(.system(size: 64)).foregroundColor(.accentColor)
-            Text("会议同译助手").font(.title.bold())
+            Text("Parlavox").font(.title.bold())
             Text("Parlavox").font(.title3).foregroundColor(.secondary)
             Text("版本 0.5.0").font(.body).foregroundColor(.secondary)
             Divider().padding(.horizontal, 60)

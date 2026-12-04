@@ -2,7 +2,7 @@
 VERSION := $(shell /usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" \
 	BilingualCaption/Resources/Info.plist 2>/dev/null || echo "unknown")
 
-APP_NAME    = 会议同译助手
+APP_NAME    = Parlavox
 BINARY      = BilingualCaption
 BUILD_DIR   = build
 APP_BUNDLE  = $(BUILD_DIR)/app/$(APP_NAME).app
