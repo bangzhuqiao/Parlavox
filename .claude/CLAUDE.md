@@ -52,6 +52,19 @@ grep -c "migrateLegacyIfNeeded" BilingualCaption/Meetings/MeetingLibrary.swift
 - **防抖语义**：编辑器输入 = 内存态立即更新 + 落盘延迟 1s + 切换会议先 flush 旧 pending + willTerminate 统一 flush；批处理/回填类写操作走立即落盘版
 - **新增存储**：优先进会议 bundle（meetings/<dirName>/），跨会议实体才放数据根目录
 
+## 色板（禁 HSB，只用 RGB）
+
+色值一律用 `Color(red:green:blue:)` RGB 构造器，**禁止** `Color(hue:saturation:brightness:)`。引入新颜色前先 grep 现有定义，复用优先：
+
+| 色名 | 构造器 | 用途 |
+|---|---|---|
+| 钴蓝 | `Color(red: 0.22, green: 0.33, blue: 0.75)` | UI/Extensions.swift |
+| 翡翠 Viridian | `Color(red: 0.15, green: 0.50, blue: 0.38)` | 客户行/徽章 |
+| 琥珀 | `Color(red: 0.78, green: 0.52, blue: 0.12)` | marks 徽章 |
+| 茜红 | `Color(red: 0.68, green: 0.14, blue: 0.26)` | 告警/破坏性 |
+
+现有定义见 `UI/Extensions.swift`。
+
 ## 已知 Swift 坑（都真实踩过，别再踩）
 
 - `String.hashValue` 每次启动随机——持久化/配色等需要稳定哈希时用 `unicodeScalars.reduce(0) { ($0 &* 31) &+ Int($1.value) }`
