@@ -12,6 +12,8 @@ final class SpeakerKitService: ObservableObject {
     @Published var statusMessage = "未启动"
 
     var onDiarizationResult: ((String, [SpeakerTurn]) -> Void)?
+    /// 未就绪或推理失败时回调（audioPath），供调用方复位 UI 状态
+    var onDiarizationError: ((String) -> Void)?
 
     private var kit: SpeakerKit?
     private var loadTask: Task<Void, Never>?
@@ -59,6 +61,7 @@ final class SpeakerKitService: ObservableObject {
     func diarize(audioPath: String, numSpeakers: Int? = nil) {
         guard isReady, let kit else {
             statusMessage = "SpeakerKit 未就绪，跳过说话人分离"
+            onDiarizationError?(audioPath)
             return
         }
         Task {
@@ -78,6 +81,7 @@ final class SpeakerKitService: ObservableObject {
                 self.onDiarizationResult?(audioPath, turns)
             } catch {
                 self.statusMessage = "SpeakerKit 推理失败: \(error.localizedDescription)"
+                self.onDiarizationError?(audioPath)
             }
         }
     }

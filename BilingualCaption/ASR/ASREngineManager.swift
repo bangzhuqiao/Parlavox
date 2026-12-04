@@ -79,6 +79,10 @@ final class ASREngineManager: ObservableObject {
     private var isRecording = false
     private var recordingStartMs: Int64 = 0
     private var expectedDiarizationPath: String?
+    /// 会议库「重试回填」目标会议：结果路由到 applyRetryDiarization 而非录音会话
+    private var retryMeetingId: UUID?
+    /// 重试回填进行中（详情页按钮据此显示进度、防重复触发）
+    @Published private(set) var diarizationRetryInProgress = false
     /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
     private(set) var currentMeetingId: UUID?
 
@@ -304,11 +308,26 @@ final class ASREngineManager: ObservableObject {
                     self?.log("diarization 结果路径不匹配，已丢弃（旧会话结果）")
                     return
                 }
-                self.applyDiarizationResult(speakers)
+                if let mid = self.retryMeetingId {
+                    // 会议库「重试回填」通道：与录音会话回填互不干扰
+                    self.retryMeetingId = nil
+                    self.diarizationRetryInProgress = false
+                    self.applyRetryDiarization(speakers, toMeeting: mid)
+                } else {
+                    self.applyDiarizationResult(speakers)
+                }
             }
         }
         PyannoteService.shared.onDiarizationResult = diarizationHandler
         SpeakerKitService.shared.onDiarizationResult = diarizationHandler
+        // 重试失败（未就绪/推理出错）：复位状态，按钮不会永远停在「回填中」
+        SpeakerKitService.shared.onDiarizationError = { [weak self] _ in
+            Task { @MainActor in
+                self?.retryMeetingId = nil
+                self?.diarizationRetryInProgress = false
+                self?.log("重试回填失败：SpeakerKit 未就绪或推理出错")
+            }
+        }
     }
 
     func stop() async {
@@ -550,6 +569,39 @@ final class ASREngineManager: ObservableObject {
             MeetingLibrary.shared.markSpeakerCalibrated(meetingId)
             log("会议说话人标签已回填")
         }
+    }
+
+    /// 会议库「重试回填」入口：独立于录音会话的回填通道。
+    /// 复用 expectedDiarizationPath 路径校验，防旧会话结果污染。
+    func retryDiarization(forMeeting meetingId: UUID, audioPath: String) {
+        guard !diarizationRetryInProgress else { return }
+        retryMeetingId = meetingId
+        diarizationRetryInProgress = true
+        expectDiarization(for: audioPath)
+        SpeakerKitService.shared.diarize(audioPath: audioPath)
+    }
+
+    /// 库内会议回填：bundle 转写 → 补结束时间 → 声纹匹配 → 写回 bundle。
+    /// 录音会话的 applyDiarizationResult 操作的是内存 segments，此路径专供库内历史会议。
+    private func applyRetryDiarization(_ speakers: [SpeakerTurn], toMeeting meetingId: UUID) {
+        let lib = MeetingLibrary.shared
+        let notes = lib.loadTranscript(meetingId: meetingId)
+        guard !notes.isEmpty else { return }
+        // NoteSegment 只存开始时间：结束取下一段开始，末段取会议时长
+        let meetingEndMs = Int64(lib.meeting(id: meetingId)?.durationSeconds ?? 0) * 1000
+        var segs: [TranscriptSegment] = notes.enumerated().map { i, n in
+            let end = i + 1 < notes.count ? notes[i + 1].timestampMs : max(meetingEndMs, n.timestampMs)
+            return TranscriptSegment(
+                channel: .local, type: .final,
+                absoluteStartMs: n.timestampMs, absoluteEndMs: end,
+                originalText: n.originalText, translatedText: n.translatedText,
+                speakerLabel: n.speaker, asrEngine: "diarization-retry"
+            )
+        }
+        speakerTracker.applyDiarization(speakers: speakers, in: &segs)
+        lib.updateTranscript(meetingId: meetingId, fromASR: segs)
+        lib.markSpeakerCalibrated(meetingId)
+        log("重试回填完成：识别到 \(Set(speakers.map(\.label)).count) 个说话人，标签已写回会议")
     }
 
     /// 录音文件就绪后归档进当前会议 bundle，返回 bundle 内新路径。

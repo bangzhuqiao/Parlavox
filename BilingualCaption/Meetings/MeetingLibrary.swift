@@ -270,15 +270,17 @@ final class MeetingLibrary: ObservableObject {
         markSpeakerCalibrated(meetingId)
     }
 
-    /// 有音频的会议：重新触发声纹回填（SpeakerKit）。
-    func retryDiarization(meetingId: UUID) {
-        guard let m = meeting(id: meetingId), m.hasAudio else { return }
+    /// 「重试回填」的音频路径：仅当 bundle 内音频真实存在时返回。
+    /// 触发与结果写回由 ASREngineManager.retryDiarization 完成——
+    /// 结果路由（expectedDiarizationPath 校验）和 speakerTracker 都在它手里。
+    func audioPathForDiarizationRetry(meetingId: UUID) -> String? {
+        guard let m = meeting(id: meetingId), m.hasAudio else { return nil }
         let path = audioURL(m).path
         guard FileManager.default.fileExists(atPath: path) else {
-            NSLog("[Parlavox] retryDiarization: 音频文件不存在 %@", path)
-            return
+            NSLog("[Parlavox] 重试回填：音频文件不存在 %@", path)
+            return nil
         }
-        SpeakerKitService.shared.diarize(audioPath: path)
+        return path
     }
 
     // MARK: - 总结

@@ -377,6 +377,7 @@ final class MeetingDetailState: ObservableObject {
     @Published var noteBody = ""
     @Published var noteDirty = false
     @Published var copied = false
+    @Published var showSpeakerKitNotReady = false
 }
 
 struct MeetingDetailPanel: View {
@@ -409,6 +410,7 @@ struct MeetingDetailPanel: View {
 struct MeetingDetailView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
+    @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var s = MeetingDetailState()
 
     var sourceLabel: String {
@@ -449,9 +451,23 @@ struct MeetingDetailView: View {
                         .help("说话人标签来自停顿启发式；声纹回填后自动转为真实分人")
                     // 有音频：可重试声纹回填
                     if meeting.hasAudio {
-                        Button("重试回填") { library.retryDiarization(meetingId: meeting.id) }
+                        if asrManager.diarizationRetryInProgress {
+                            ProgressView().controlSize(.small).scaleEffect(0.7)
+                            Text("回填中…")
+                        } else {
+                            Button("重试回填") {
+                                guard SpeakerKitService.shared.isReady else {
+                                    SpeakerKitService.shared.prepare()   // 顺手触发预热
+                                    s.showSpeakerKitNotReady = true
+                                    return
+                                }
+                                if let path = library.audioPathForDiarizationRetry(meetingId: meeting.id) {
+                                    asrManager.retryDiarization(forMeeting: meeting.id, audioPath: path)
+                                }
+                            }
                             .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
                             .help("重新运行声纹分离，更新说话人标签")
+                        }
                     } else {
                         // 无音频（文件转写等）：无回填路径，提供手动消除
                         Button("不再提示") { library.dismissCalibrationBadge(meetingId: meeting.id) }
@@ -499,6 +515,8 @@ struct MeetingDetailView: View {
                     Divider()
                     MeetingTranscriptEditorView(meeting: meeting, library: library,
                                                viewMode: s.transcriptViewMode)
+                        // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
+                        .id(meeting.speakerCalibrated)
                 }
             case .note:
                 noteTab
@@ -546,6 +564,11 @@ struct MeetingDetailView: View {
             s.activeTab = meeting.hasTranscript ? .transcript : (meeting.hasUserNote ? .note : .transcript)
         }
         .onDisappear { saveNoteIfNeeded() }
+        .alert("SpeakerKit 未就绪", isPresented: $s.showSpeakerKitNotReady) {
+            Button("知道了", role: .cancel) {}
+        } message: {
+            Text("声纹模型正在加载，就绪后请再点一次「重试回填」。可在设置页查看加载状态。")
+        }
     }
 
     // 手记 Tab：纯文本 Markdown，自动保存
