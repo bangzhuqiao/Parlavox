@@ -254,7 +254,7 @@ struct LibraryFolderButton: View {
 
 // MARK: - 客户行
 
-private let customerEmerald = Color(hue: 0.15, saturation: 0.50, brightness: 0.38)
+private let customerEmerald = Color(red: 0.15, green: 0.50, blue: 0.38)
 
 typealias LibraryCustomerRowState = RenameState
 
