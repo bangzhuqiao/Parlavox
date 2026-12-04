@@ -103,10 +103,12 @@ struct LibraryFolderPanel: View {
     }
 }
 
-final class LibraryFolderRowState: ObservableObject {
+final class RenameState: ObservableObject {
     @Published var isRenaming = false
-    @Published var renameText = ""
+    @Published var text = ""
 }
+
+typealias LibraryFolderRowState = RenameState
 
 struct LibraryFolderRow: View {
     let folder: NoteFolder
@@ -119,7 +121,7 @@ struct LibraryFolderRow: View {
             if rowState.isRenaming && !folder.isDefault {
                 HStack(spacing: 6) {
                     Image(systemName: "folder.fill").foregroundColor(.accentColor).frame(width: 18)
-                    TextField("", text: $rowState.renameText, onCommit: commitRename)
+                    TextField("", text: $rowState.text, onCommit: commitRename)
                         .textFieldStyle(.plain).font(.body)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -135,7 +137,7 @@ struct LibraryFolderRow: View {
                 .contextMenu {
                     if !folder.isDefault {
                         Button("重命名") {
-                            rowState.renameText = folder.name
+                            rowState.text = folder.name
                             rowState.isRenaming = true
                         }
                         Divider()
@@ -153,7 +155,7 @@ struct LibraryFolderRow: View {
     }
 
     private func commitRename() {
-        let name = rowState.renameText.trimmingCharacters(in: .whitespaces)
+        let name = rowState.text.trimmingCharacters(in: .whitespaces)
         if !name.isEmpty { library.renameFolder(folder, to: name) }
         rowState.isRenaming = false
     }
@@ -268,10 +270,7 @@ struct MeetingListPanel: View {
     }
 }
 
-final class MeetingRowState: ObservableObject {
-    @Published var isRenaming = false
-    @Published var renameText = ""
-}
+typealias MeetingRowState = RenameState
 
 struct MeetingRowButton: View {
     let meeting: Meeting
@@ -284,7 +283,7 @@ struct MeetingRowButton: View {
         Button(action: action) {
             VStack(alignment: .leading, spacing: 3) {
                 if rowState.isRenaming {
-                    TextField("", text: $rowState.renameText, onCommit: commitRename)
+                    TextField("", text: $rowState.text, onCommit: commitRename)
                         .textFieldStyle(.plain).font(.body.weight(.semibold))
                         .foregroundColor(isSelected ? .white : .primary)
                 } else {
@@ -339,7 +338,7 @@ struct MeetingRowButton: View {
                 }
             } else {
                 Button("重命名") {
-                    rowState.renameText = meeting.title
+                    rowState.text = meeting.title
                     rowState.isRenaming = true
                 }
                 Button("导出 Markdown") { MeetingLibrary.shared.exportMeeting(meeting) }
@@ -352,7 +351,7 @@ struct MeetingRowButton: View {
     }
 
     private func commitRename() {
-        MeetingLibrary.shared.renameMeeting(meeting.id, to: rowState.renameText)
+        MeetingLibrary.shared.renameMeeting(meeting.id, to: rowState.text)
         rowState.isRenaming = false
     }
 }
