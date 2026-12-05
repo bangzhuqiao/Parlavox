@@ -412,9 +412,9 @@ final class ColumnDividerState: ObservableObject {
 }
 
 struct ColumnDivider: View {
-    let onDrag: (CGFloat) -> Void   // 传增量 delta
-    let onEnd: () -> Void
-    let onDoubleClick: () -> Void
+    var onDrag: (CGFloat) -> Void = { _ in }
+    var onEnd: () -> Void = {}
+    var onDoubleClick: () -> Void = {}
     var collapseHandle: (isCollapsed: Bool, action: () -> Void)? = nil
 
     @StateObject private var s = ColumnDividerState()
@@ -2111,6 +2111,7 @@ struct MeetingSegmentEditorRow: View {
 
             TextEditor(text: $rowState.originalText)
                 .font(.body)
+                .fixedSize(horizontal: false, vertical: true)
                 .frame(minHeight: 36)
                 .scrollContentBackground(.hidden)
                 .padding(8)
@@ -2124,6 +2125,7 @@ struct MeetingSegmentEditorRow: View {
             if segment.translatedText != nil || !rowState.translatedText.isEmpty {
                 TextEditor(text: $rowState.translatedText)
                     .font(.body).foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                     .frame(minHeight: 36)
                     .scrollContentBackground(.hidden)
                     .padding(8)

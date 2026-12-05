@@ -10,19 +10,25 @@ struct AppContentView: View {
     @EnvironmentObject var captureManager: AudioCaptureManager
     @EnvironmentObject var asrManager: ASREngineManager
     @StateObject private var floatingState = FloatingPanelState()
+    @AppStorage("app.mainNavCollapsed") private var mainNavCollapsed = false
 
     var body: some View {
-        NavigationSplitView {
-            SidebarView(navState: navState)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 200, max: 240)
-        } detail: {
+        HStack(spacing: 0) {
+            if mainNavCollapsed {
+                MainNavRail(navState: navState)
+            } else {
+                SidebarView(navState: navState).frame(width: 200)
+            }
+            ColumnDivider(collapseHandle: (mainNavCollapsed, {
+                withAnimation(.easeInOut(duration: 0.2)) { mainNavCollapsed.toggle() }
+            }))
             Group {
                 switch navState.selected {
-                case .subtitle:  SubtitleContentView()
-                case .notes:     MeetingLibraryView()
+                case .subtitle:   SubtitleContentView()
+                case .notes:      MeetingLibraryView()
                 case .transcribe: FileTranscriptionView()
                 case .statistics: StatisticsView()
-                case .settings:  SettingsView()
+                case .settings:   SettingsView()
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -67,6 +73,53 @@ struct AppContentView: View {
         } message: {
             Text("会议已自动保存到「会议库」，清空只影响当前视图。")
         }
+        .background(
+            Button("") { withAnimation(.easeInOut(duration: 0.2)) { mainNavCollapsed.toggle() } }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+                .opacity(0)
+        )
+    }
+}
+
+// MARK: - 主导航图标轨（52pt，折叠态）
+
+private struct MainNavRail: View {
+    @ObservedObject var navState: AppNavigationState
+    @EnvironmentObject var captureManager: AudioCaptureManager
+
+    var body: some View {
+        VStack(spacing: 4) {
+            ForEach(NavDestination.allCases, id: \.self) { item in
+                Button { navState.selected = item } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: item.icon)
+                            .font(.system(size: 18))
+                            .foregroundColor(navState.selected == item ? .white : .secondary)
+                            .frame(width: 36, height: 36)
+                        if item == .subtitle && captureManager.isRecording {
+                            Circle()
+                                .fill(Color.red)
+                                .frame(width: 7, height: 7)
+                                .offset(x: 2, y: -2)
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 4)
+                    .background(
+                        RoundedRectangle(cornerRadius: 8)
+                            .fill(navState.selected == item ? Color.accentColor : Color.clear)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help(item.rawValue)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 4)
+        .padding(.top, 8)
+        .frame(width: 52)
+        .frame(maxHeight: .infinity)
+        .background(Color.secondary.opacity(0.04))
     }
 }
 
