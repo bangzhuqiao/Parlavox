@@ -59,6 +59,19 @@ struct ScenarioProfileTests {
         #expect(ScenarioProfile.migratedFromMeetingMode("auto").id == "zh")  // 未知→默认
     }
 
+    @Test("translationDirection 全表（C2 映射表钉住）")
+    func translationDirectionTable() {
+        let zh    = ScenarioProfile.preset(id: "zh")
+        let en    = ScenarioProfile.preset(id: "en")
+        let mix   = ScenarioProfile.preset(id: "mix")
+        let zh2en = ScenarioProfile.preset(id: "zh2en")
+        // 四个预设的 direction 必须与 P0-B C2 确认的映射表逐一吻合
+        if case .none       = zh.translationDirection    {} else { #expect(Bool(false), "zh direction 应为 .none") }
+        if case .perSegment = en.translationDirection    {} else { #expect(Bool(false), "en direction 应为 .perSegment") }
+        if case .perSegment = mix.translationDirection   {} else { #expect(Bool(false), "mix direction 应为 .perSegment") }
+        if case .zhToEn     = zh2en.translationDirection {} else { #expect(Bool(false), "zh2en direction 应为 .zhToEn") }
+    }
+
     @Test("引擎路由：缺席时降级（mock 模拟，断言降级 id 而非崩溃）")
     func engineFallback() {
         // SenseVoice 场景正常路由
