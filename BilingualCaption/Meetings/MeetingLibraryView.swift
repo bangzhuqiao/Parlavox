@@ -81,6 +81,15 @@ struct MeetingLibraryView: View {
 func resolveColumnWidth(manual: CGFloat, auto: CGFloat) -> CGFloat { manual > 0 ? manual : auto }
 func clampListWidth(_ w: CGFloat) -> CGFloat { min(360, max(220, w)) }   // 分级树需更宽余量 [220,360]
 
+/// 跨组复合行 id：groupKey + "|" + meetingId（防 LazyVStack 同 id 碰撞吞行）
+func groupedRowId(groupKey: String, meetingId: UUID) -> String { groupKey + "|" + meetingId.uuidString }
+
+private struct GroupedMeetingRow: Identifiable {
+    let groupKey: String
+    let meeting: Meeting
+    var id: String { groupedRowId(groupKey: groupKey, meetingId: meeting.id) }
+}
+
 /// 组折叠状态序列化：逗号分隔字符串 ↔ Set<String>
 func parseGroupKeys(_ raw: String) -> Set<String> {
     guard !raw.isEmpty else { return [] }
@@ -518,11 +527,11 @@ struct MeetingListPanel: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.leading, 30).padding(.vertical, 4)
             } else {
-                ForEach(meetings) { meeting in
+                ForEach(meetings.map { GroupedMeetingRow(groupKey: key, meeting: $0) }) { row in
                     MeetingRowButton(
-                        meeting: meeting,
-                        isSelected: state.selectedMeetingIds.contains(meeting.id),
-                        isPrimary: state.selectedMeetingId == meeting.id,
+                        meeting: row.meeting,
+                        isSelected: state.selectedMeetingIds.contains(row.meeting.id),
+                        isPrimary: state.selectedMeetingId == row.meeting.id,
                         isTrash: isTrashGroup,
                         library: library, state: state,
                         meetings: visibleMeetings

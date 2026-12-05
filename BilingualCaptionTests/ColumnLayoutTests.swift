@@ -11,6 +11,8 @@ import CoreGraphics
 // fitLeftWidth / clampLeftWidth 已随左列折叠机制移除，不再 mirror
 private func resolveColumnWidth(manual: CGFloat, auto: CGFloat) -> CGFloat { manual > 0 ? manual : auto }
 private func clampListWidth(_ w: CGFloat) -> CGFloat { min(360, max(220, w)) }   // 树有缩进，区间 [220,360]
+private func groupedRowId(groupKey: String, meetingId: UUID) -> String { groupKey + "|" + meetingId.uuidString }
+
 private func parseGroupKeys(_ raw: String) -> Set<String> {
     guard !raw.isEmpty else { return [] }
     return Set(raw.split(separator: ",").map(String.init))
@@ -93,6 +95,34 @@ struct ParseGroupKeysTests {
     func custKey() {
         let uuid = "00000000-0000-0000-0000-000000000001"
         #expect(parseGroupKeys("cust:\(uuid)") == ["cust:\(uuid)"])
+    }
+}
+
+// MARK: - groupedRowId
+
+@Suite("groupedRowId")
+struct GroupedRowIdTests {
+
+    @Test("复合格式：groupKey|UUID")
+    func compositeFormat() {
+        let uuid = UUID()
+        let result = groupedRowId(groupKey: "all", meetingId: uuid)
+        #expect(result == "all|\(uuid.uuidString)")
+    }
+
+    @Test("不同组、同会议 id → id 不同")
+    func differentGroupsSameMeeting() {
+        let uuid = UUID()
+        let id1 = groupedRowId(groupKey: "all", meetingId: uuid)
+        let id2 = groupedRowId(groupKey: "uncat", meetingId: uuid)
+        #expect(id1 != id2)
+    }
+
+    @Test("同组、不同会议 id → id 不同")
+    func sameGroupDifferentMeetings() {
+        let id1 = groupedRowId(groupKey: "all", meetingId: UUID())
+        let id2 = groupedRowId(groupKey: "all", meetingId: UUID())
+        #expect(id1 != id2)
     }
 }
 
