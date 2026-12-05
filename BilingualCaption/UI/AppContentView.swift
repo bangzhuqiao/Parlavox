@@ -152,6 +152,12 @@ struct SubtitleContentView: View {
 struct RecordingControlBar: View {
     @ObservedObject var captureManager: AudioCaptureManager
     @ObservedObject var asrManager: ASREngineManager
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared
+    @AppStorage("recording.customerId") private var selectedCustomerId: String = ""
+
+    private var selectedCustomer: Customer? {
+        customerLibrary.customers.first { $0.id.uuidString == selectedCustomerId }
+    }
 
     var body: some View {
         Group {
@@ -172,6 +178,15 @@ struct RecordingControlBar: View {
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                         .foregroundColor(.accentColor)
+
+                    // C2: 读录音启动时的快照（asrManager.sessionCustomer），非 @AppStorage 当前值
+                    if let c = asrManager.sessionCustomer {
+                        Text(c.name)
+                            .font(.caption)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color(red: 0.15, green: 0.50, blue: 0.38).opacity(0.15)))
+                            .foregroundColor(Color(red: 0.15, green: 0.50, blue: 0.38))
+                    }
 
                     Spacer()
 
@@ -218,6 +233,17 @@ struct RecordingControlBar: View {
                         .help(modeHelp(mode))
                     }
 
+                    if !customerLibrary.customers.isEmpty {
+                        Picker("本场客户", selection: $selectedCustomerId) {
+                            Text("无").tag("")
+                            ForEach(customerLibrary.customers.sorted { $0.name < $1.name }) { c in
+                                Text(c.name).tag(c.id.uuidString)
+                            }
+                        }
+                        .frame(width: 130)
+                        .help("选择客户后录音时自动注入热词并关联到客户分组")
+                    }
+
                     Spacer()
                 }
                 .padding(.horizontal, 16)
@@ -232,9 +258,10 @@ struct RecordingControlBar: View {
 
     private func startRecording(mode: MeetingMode) {
         asrManager.currentMeetingMode = mode
+        let customer = selectedCustomer
         Task {
             do {
-                try await captureManager.startRecording()
+                try await captureManager.startRecording(customer: customer)
             } catch {
                 await MainActor.run {
                     let alert = NSAlert()

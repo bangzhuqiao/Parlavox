@@ -258,7 +258,13 @@ final class ASREngineManager: ObservableObject {
 
     // MARK: - Lifecycle
 
-    func start(recordingStartMs: Int64, meetingMode: MeetingMode) async throws {
+    @Published private(set) var sessionCustomer: Customer? = nil
+
+    func start(recordingStartMs: Int64, meetingMode: MeetingMode, customer: Customer? = nil) async throws {
+        sessionCustomer = customer
+        if let c = customer {
+            NSLog("[ASREngineManager] 本场客户：%@，热词 %d 个", c.name, c.hotwords.count)
+        }
         currentMeetingMode = meetingMode
         self.recordingStartMs = recordingStartMs
         isRecording = true
@@ -292,6 +298,7 @@ final class ASREngineManager: ObservableObject {
         // SF：每次录音重建（locale 随模式变化），先用 selfSegmentation=true 自己切句
         let sf = makeSFEngine(meetingMode: meetingMode)
         sf.selfSegmentation = true
+        sf.extraContextualWords = sessionCustomer?.hotwords ?? []  // 热词注入
         sfEngine = sf
         partialEngine = sf
         do {
@@ -380,8 +387,10 @@ final class ASREngineManager: ObservableObject {
             let meeting = MeetingLibrary.shared.createMeetingFromRecording(
                 segments: segsToSave,
                 durationSeconds: dur,
-                languageMode: currentMeetingMode.displayName
+                languageMode: currentMeetingMode.displayName,
+                customerId: sessionCustomer?.id
             )
+            sessionCustomer = nil
             currentMeetingId = meeting.id
             log("会议已保存: \"\(meeting.title)\"（\(segsToSave.count) 段）→ \(meeting.dirName)")
             // 轻提示让用户立刻看到闭环，3s 自动消失
@@ -436,6 +445,7 @@ final class ASREngineManager: ObservableObject {
         ASREngineManager.isWhisperActive = false
         let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
         whisperEngine = wk
+        wk.sessionHotwords = sessionCustomer?.hotwords ?? []  // C1: 创建即同步（唯一赋值点）
         log("WhisperKit 加载中（首次需下载模型 + CoreML 编译）: \(wantModel)")
         whisperLoadTask = Task { [weak self] in
             do {
@@ -508,6 +518,7 @@ final class ASREngineManager: ObservableObject {
         if !whisperActive { old?.resetUtterance(emitFinal: true) }
         let sf = makeSFEngine(meetingMode: currentMeetingMode)
         sf.selfSegmentation = !whisperActive
+        sf.extraContextualWords = sessionCustomer?.hotwords ?? []  // 看门狗重建时保持热词
         sfEngine = sf
         partialEngine = sf
         Task {

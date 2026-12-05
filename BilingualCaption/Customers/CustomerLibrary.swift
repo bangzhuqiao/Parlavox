@@ -131,6 +131,12 @@ final class CustomerLibrary: ObservableObject {
         save()
     }
 
+    func updateHotwords(_ customer: Customer, to words: [String]) {
+        guard let idx = customers.firstIndex(where: { $0.id == customer.id }) else { return }
+        customers[idx].hotwords = words
+        save()
+    }
+
     func deleteCustomer(_ customer: Customer) {
         MeetingLibrary.shared.unbindCustomerEverywhere(customer.id)
         customers.removeAll { $0.id == customer.id }

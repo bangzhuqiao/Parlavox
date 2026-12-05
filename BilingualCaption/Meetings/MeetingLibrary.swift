@@ -119,6 +119,7 @@ final class MeetingLibrary: ObservableObject {
         durationSeconds: Int,
         languageMode: String,
         folderId: UUID? = nil,
+        customerId: UUID? = nil,
         source: String = MeetingSource.recording,
         date: Date = Date()   // 崩溃恢复时传 checkpoint 的 savedAt，标题/日期反映真实会议时间
     ) -> Meeting {
@@ -136,6 +137,7 @@ final class MeetingLibrary: ObservableObject {
             segmentCount: noteSegs.count
         )
         meeting.dirName = makeDirName(date: meeting.date, id: meeting.id)
+        meeting.customerId = customerId  // 录音时传入的客户 id（nil = 未关联）
         writeBundle(meeting, transcript: noteSegs)
         meetings.insert(meeting, at: 0)
         lastCreatedMeetingId = meeting.id

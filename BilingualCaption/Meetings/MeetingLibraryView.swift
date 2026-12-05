@@ -916,6 +916,8 @@ struct MeetingDetailPanel: View {
 
 final class CustomerInsightViewState: ObservableObject {
     @Published var summariesByMeeting: [UUID: [String: String]] = [:]
+    @Published var hotwordDraft: String = ""   // 热词编辑草稿
+    var hotwordDebounce: Task<Void, Never>? = nil
 }
 
 struct CustomerInsightView: View {
@@ -971,6 +973,39 @@ struct CustomerInsightView: View {
 
                 Divider()
 
+                // 热词编辑卡
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("客户热词").font(.headline)
+                    Text("本场客户录音时，这些词会加入识别偏置（逗号/顿号/换行分隔，建议 ≤ 20 个）")
+                        .font(.caption).foregroundColor(.secondary)
+                    ZStack(alignment: .topLeading) {
+                        Text(viewState.hotwordDraft.isEmpty ? " " : viewState.hotwordDraft)
+                            .font(.body).foregroundColor(.clear)
+                            .padding(.horizontal, 5).padding(.vertical, 8)
+                        TextEditor(text: $viewState.hotwordDraft)
+                            .font(.body).scrollContentBackground(.hidden)
+                            .onChange(of: viewState.hotwordDraft) { _, newVal in
+                                viewState.hotwordDebounce?.cancel()
+                                viewState.hotwordDebounce = Task {
+                                    try? await Task.sleep(nanoseconds: 500_000_000)
+                                    guard !Task.isCancelled else { return }
+                                    await MainActor.run {
+                                        customerLibrary.updateHotwords(customer,
+                                            to: parseHotwordInput(newVal))
+                                    }
+                                }
+                            }
+                    }
+                    .frame(minHeight: 60)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
+                    let count = parseHotwordInput(viewState.hotwordDraft).count
+                    Text("\(count) 个词").font(.caption2).foregroundColor(.secondary)
+                }
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.06)))
+                .onChange(of: customer.id) { _, _ in resetHotwordDraft() }
+
                 // 洞察卡
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
@@ -1015,7 +1050,7 @@ struct CustomerInsightView: View {
             }
             .padding(20)
         }
-        .onAppear { loadSummaries() }
+        .onAppear { loadSummaries(); resetHotwordDraft() }
     }
 
     @ViewBuilder private var refreshButton: some View {
@@ -1028,6 +1063,10 @@ struct CustomerInsightView: View {
         .buttonStyle(.borderedProminent).controlSize(.small)
         .disabled(!canGenerate)
         .help(isRecording ? "录音结束后再生成" : (!generator.ollamaAvailable ? "Ollama 未运行" : ""))
+    }
+
+    private func resetHotwordDraft() {
+        viewState.hotwordDraft = customer.hotwords.joined(separator: "，")
     }
 
     private func loadSummaries() {

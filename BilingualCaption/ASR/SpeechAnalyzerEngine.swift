@@ -82,6 +82,7 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
     /// true = 由本引擎自己切句（停顿 1.5s 或到达 maxSpeechSec 时把 partial 作为 final 发出）。
     /// WhisperKit 接管 final 后由管理器设为 false，改由 Whisper 的 final 来触发 resetUtterance()。
     var selfSegmentation = true
+    var extraContextualWords: [String] = []  // 由 ASREngineManager 在引擎创建后注入
 
     private func nowRelMs() -> Int64 { Int64(Date().timeIntervalSince1970 * 1000) - recordingStartMs }
 
@@ -121,7 +122,9 @@ final class SpeechAnalyzerEngine: NSObject, ASREngine, @unchecked Sendable {
         if #available(macOS 11.0, *) { request.addsPunctuation = true }
         // 不强制 on-device：Apple 的 on-device session 有严格内部超时（约 20-60s），
         // 超时后 task 静默死亡，导致长录音中途完全不出字。
-        request.contextualStrings = DictionaryManager.shared.allWords
+        request.contextualStrings = extraContextualWords.isEmpty
+            ? DictionaryManager.shared.allWords
+            : mergeHotwords(global: DictionaryManager.shared.allWords, customer: extraContextualWords, cap: 100)
         recognitionRequest = request
         taskStartDate = Date()
 

@@ -5,6 +5,46 @@ import WhisperKit
 import AVFoundation
 import Foundation
 
+// MARK: - 热词纯函数（mirror 测试覆盖）
+
+/// 客户词优先、大小写去重、保序、封顶。customer 为空时 = global 原序前 cap 个（零回归）。
+func mergeHotwords(global: [String], customer: [String], cap: Int) -> [String] {
+    if customer.isEmpty { return Array(global.prefix(cap)) }
+    var seen = Set<String>()
+    var result: [String] = []
+    for w in customer + global {
+        let key = w.lowercased()
+        guard !key.isEmpty, seen.insert(key).inserted else { continue }
+        result.append(w)
+        if result.count >= cap { break }
+    }
+    return result
+}
+
+/// nil = 不设 promptTokens（零回归场景：不选客户且非英文）。
+func buildWhisperPrimer(lang: String?, globalWords: [String], customerWords: [String]) -> String? {
+    if lang == "en" {
+        var primer = "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?"
+        let words = mergeHotwords(global: globalWords, customer: customerWords, cap: 24)
+        if !words.isEmpty { primer += " Today's topics include: " + words.joined(separator: ", ") + "." }
+        return primer
+    }
+    guard !customerWords.isEmpty else { return nil }
+    let words = mergeHotwords(global: globalWords, customer: customerWords, cap: 24)
+    return "以下是一段会议录音，内容涉及：" + words.joined(separator: "，") + "。"
+}
+
+/// 逗号/顿号/换行分隔解析：trim、去空、去重保序。
+func parseHotwordInput(_ raw: String) -> [String] {
+    var seen = Set<String>()
+    return raw.components(separatedBy: CharacterSet(charactersIn: ",，\n"))
+        .compactMap { w -> String? in
+            let t = w.trimmingCharacters(in: .whitespaces)
+            guard !t.isEmpty, seen.insert(t).inserted else { return nil }
+            return t
+        }
+}
+
 /// WhisperKit-based ASR engine — VAD-triggered batch transcription.
 /// Used as the "final" high-accuracy path; SpeechAnalyzerEngine handles "partial" display.
 final class WhisperKitEngine: ASREngine, @unchecked Sendable {
@@ -13,6 +53,9 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
     let channel: ChannelType
     var onError: ((String) -> Void)?
     private var resultHandler: (@Sendable (ASRResult) -> Void)?
+
+    // MARK: - 热词（由 ASREngineManager 在 start 时注入）
+    var sessionHotwords: [String] = []
 
     // MARK: - Config
     let modelName: String
@@ -312,15 +355,11 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         )
         // 英文标点引子：给解码器一段标点丰富的上文做条件，tiny/small 的英文标点
         // 覆盖率会明显改善（Whisper 的输出风格强烈跟随 prompt）
-        if lang == "en", let tokenizer = wk.tokenizer {
-            // 拼入自定义词典（OpenShift/Kubernetes 等产品名）做词汇偏置——
-            // SF 已用 contextualStrings 受益，Whisper 侧此前没接，专有名词识别率吃亏。
-            // 限前 24 个词：prompt token 预算有限（~224），不能稀释标点引子
-            var primer = "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?"
-            let words = DictionaryManager.shared.allWords
-            if !words.isEmpty {
-                primer += " Today's topics include: " + words.prefix(24).joined(separator: ", ") + "."
-            }
+        if let primer = buildWhisperPrimer(
+            lang: lang,
+            globalWords: DictionaryManager.shared.allWords,
+            customerWords: sessionHotwords
+        ), let tokenizer = wk.tokenizer {
             options.promptTokens = tokenizer.encode(text: primer)
         }
 
