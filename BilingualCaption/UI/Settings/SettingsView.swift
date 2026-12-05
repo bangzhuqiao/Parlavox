@@ -838,7 +838,7 @@ struct InsightSettingsView: View {
 
                 // 生成参数
                 AppSettingsSection(title: "生成参数",
-                    description: "修改参数后到客户页点「刷新」生效；切换模板会自动提示"建议刷新"。") {
+                    description: "修改参数后到客户页点「刷新」生效；切换模板会自动提示「建议刷新」。") {
                     HStack {
                         Text("输出长度").frame(width: 80, alignment: .trailing)
                         Stepper("\(settings.numPredict) token", value: $settings.numPredict,
