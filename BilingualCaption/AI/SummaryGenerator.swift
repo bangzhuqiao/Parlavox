@@ -240,9 +240,12 @@ final class SummaryGenerator: ObservableObject {
         \(input)
         """
 
+        if let content = await ollamaChat(prompt: prompt) {
+            MeetingLibrary.shared.saveSummary(meetingId: meeting.id, type: type.rawValue, content: content)
+        } else {
+            errorMessages[meeting.id] = "网络请求失败，请检查 Ollama 是否运行"
+        }
         generatingId = nil
-        MeetingLibrary.shared.saveSummary(meetingId: meeting.id, type: type.rawValue,
-                                          content: await ollamaChat(prompt: prompt) ?? "")
     }
 
     // MARK: - 客户洞察生成
@@ -321,9 +324,11 @@ final class SummaryGenerator: ObservableObject {
         guard (json["error"] as? String) == nil else { return nil }
         guard var content = (json["message"] as? [String: Any])?["content"] as? String else { return nil }
 
-        for (_, close) in [("<think>", "</think>"), ("[thinking]", "[/thinking]")] {
+        for (open, close) in [("<think>", "</think>"), ("[thinking]", "[/thinking]")] {
             if let e = content.range(of: close) {
                 content = String(content[e.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if content.hasPrefix(open) {
+                content = ""
             }
         }
         return content.isEmpty ? nil : content
