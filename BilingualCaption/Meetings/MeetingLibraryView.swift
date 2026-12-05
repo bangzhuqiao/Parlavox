@@ -2109,32 +2109,45 @@ struct MeetingSegmentEditorRow: View {
                 Text(segment.displayTimestamp).font(.caption2.monospaced()).foregroundColor(.secondary)
             }
 
-            TextEditor(text: $rowState.originalText)
-                .font(.body)
-                .fixedSize(horizontal: false, vertical: true)
-                .frame(minHeight: 36)
-                .scrollContentBackground(.hidden)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
-                .textSelection(.enabled)
-                .onChange(of: rowState.originalText) { _, v in
-                    segment.originalText = v
-                    onSave()
-                }
-
-            if segment.translatedText != nil || !rowState.translatedText.isEmpty {
-                TextEditor(text: $rowState.translatedText)
-                    .font(.body).foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(minHeight: 36)
+            // ZStack：隐藏 Text 承载内容高度，TextEditor 填满该高度不产生内部滚动条
+            ZStack(alignment: .topLeading) {
+                Text(rowState.originalText.isEmpty ? " " : rowState.originalText)
+                    .font(.body)
+                    .foregroundColor(.clear)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 8)
+                TextEditor(text: $rowState.originalText)
+                    .font(.body)
                     .scrollContentBackground(.hidden)
-                    .padding(8)
-                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.05)))
-                    .textSelection(.enabled)
-                    .onChange(of: rowState.translatedText) { _, v in
-                        segment.translatedText = v.isEmpty ? nil : v
+                    .onChange(of: rowState.originalText) { _, v in
+                        segment.originalText = v
                         onSave()
                     }
+            }
+            .frame(minHeight: 36)
+            .padding(8)
+            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
+            .textSelection(.enabled)
+
+            if segment.translatedText != nil || !rowState.translatedText.isEmpty {
+                ZStack(alignment: .topLeading) {
+                    Text(rowState.translatedText.isEmpty ? " " : rowState.translatedText)
+                        .font(.body)
+                        .foregroundColor(.clear)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 8)
+                    TextEditor(text: $rowState.translatedText)
+                        .font(.body).foregroundColor(.secondary)
+                        .scrollContentBackground(.hidden)
+                        .onChange(of: rowState.translatedText) { _, v in
+                            segment.translatedText = v.isEmpty ? nil : v
+                            onSave()
+                        }
+                }
+                .frame(minHeight: 36)
+                .padding(8)
+                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.05)))
+                .textSelection(.enabled)
             }
         }
     }
