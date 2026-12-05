@@ -25,7 +25,9 @@ final class RecordingCheckpoint {
 
     // MARK: - 录音期间
 
-    func startCheckpointing(startMs: Int64, mode: MeetingMode, segmentsProvider: @escaping @MainActor () -> [TranscriptSegment]) {
+    // mode: String = preset.displayName（P0-B 迁移后传 ScenarioProfile.displayName）
+    // 旧崩溃恢复 alert 只用此字串展示，不做路由，安全降级为 zh 预设
+    func startCheckpointing(startMs: Int64, mode: String, segmentsProvider: @escaping @MainActor () -> [TranscriptSegment]) {
         stopCheckpointing()
         timer = Task { @MainActor in
             while !Task.isCancelled {
@@ -33,7 +35,7 @@ final class RecordingCheckpoint {
                 guard !Task.isCancelled else { break }
                 let segs = segmentsProvider()
                 guard !segs.isEmpty else { continue }
-                self.write(Payload(recordingStartMs: startMs, meetingMode: mode.displayName,
+                self.write(Payload(recordingStartMs: startMs, meetingMode: mode,
                                    savedAt: Date(), segments: segs))
             }
         }

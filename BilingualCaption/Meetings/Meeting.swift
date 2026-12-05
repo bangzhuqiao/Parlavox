@@ -26,6 +26,7 @@ struct Meeting: Identifiable, Codable, Equatable {
     var languageMode: String
     var folderId: UUID?            // nil = 未分类；仅逻辑分组
     var customerId: UUID?          // nil = 未关联客户；仅逻辑关联
+    var presetId: String?          // nil = 旧数据，按"zh"解释（decodeIfPresent 铁律）
     var tags: [String]
     var isDeleted: Bool
     var deletedAt: Date?
@@ -104,6 +105,7 @@ struct Meeting: Identifiable, Codable, Equatable {
         languageMode    = try c.decode(String.self, forKey: .languageMode)
         folderId        = try c.decodeIfPresent(UUID.self, forKey: .folderId)
         customerId      = try c.decodeIfPresent(UUID.self, forKey: .customerId)
+        presetId        = try c.decodeIfPresent(String.self, forKey: .presetId)
         tags            = try c.decode([String].self, forKey: .tags)
         isDeleted       = try c.decode(Bool.self, forKey: .isDeleted)
         deletedAt       = try c.decodeIfPresent(Date.self, forKey: .deletedAt)

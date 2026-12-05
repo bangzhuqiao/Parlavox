@@ -29,8 +29,8 @@ struct MenuBarView: View {
 
             // 会议模式选择（非录制中可选）
             if !captureManager.isRecording {
-                Picker("", selection: $asrManager.currentMeetingMode) {
-                    ForEach(MeetingMode.allCases) { mode in
+                Picker("", selection: $asrManager.currentPreset) {
+                    ForEach(ScenarioProfile.presets) { mode in
                         Label(mode.displayName, systemImage: mode.icon).tag(mode)
                     }
                 }

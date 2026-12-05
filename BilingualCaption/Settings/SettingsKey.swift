@@ -53,6 +53,9 @@ enum SettingsKey: String {
     // MARK: - Download
     case hfMirrorURL             = "hfMirrorURL"
 
+    // MARK: - Scenario Preset
+    case scenarioPresetId        = "scenarioPresetId"
+
     // MARK: - Customer Insight
     case insightActiveTemplateId = "insightActiveTemplateId"
     case insightPerMeetingCap    = "insightPerMeetingCap"

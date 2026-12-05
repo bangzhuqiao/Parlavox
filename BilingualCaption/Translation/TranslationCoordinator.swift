@@ -30,8 +30,8 @@ final class TranslationCoordinator {
     /// "Ollama 在线"不代表模型已安装，更不代表能出译文（思考模型超时等），
     /// 这就是为什么之前"检查了可用"但英文字幕一直没有中文。
     @discardableResult
-    func prepare(for mode: MeetingMode) async -> Bool {
-        guard mode.needsTranslation else {
+    func prepare(for preset: ScenarioProfile) async -> Bool {
+        guard preset.needsTranslation else {
             isEnabled = false
             statusText = "未启用"
             return false

@@ -73,8 +73,8 @@ final class AudioCaptureManager: ObservableObject {
         _ = recorder.startSession(title: "会议")
         recordingStartDate = Date()
         let startMs = recordingStartMs
-        let meetingMode = asrManager.currentMeetingMode
-        try await asrManager.start(recordingStartMs: startMs, meetingMode: meetingMode, customer: customer)
+        let preset = asrManager.currentPreset
+        try await asrManager.start(recordingStartMs: startMs, preset: preset, customer: customer)
 
         // 音频经 AsyncStream 交给唯一的消费任务，保证按采集顺序送进识别引擎和录音文件
         // 原来每个 buffer 各起一个 Task，顺序没有保证，重采样后的 buffer 可能乱序到达

@@ -173,7 +173,7 @@ struct RecordingControlBar: View {
                         .font(.system(.body, design: .monospaced))
                         .foregroundColor(recColor)
 
-                    Text(asrManager.currentMeetingMode.displayName)
+                    Text(asrManager.currentPreset.displayName)
                         .font(.caption)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(Color.accentColor.opacity(0.12)))
@@ -221,8 +221,8 @@ struct RecordingControlBar: View {
                         .font(.caption)
                         .foregroundColor(.secondary)
 
-                    ForEach(MeetingMode.allCases) { mode in
-                        Button(action: { startRecording(mode: mode) }) {
+                    ForEach(ScenarioProfile.presets) { mode in
+                        Button(action: { startRecording(preset: mode) }) {
                             Label(mode.displayName, systemImage: mode.icon)
                                 .fontWeight(.medium)
                                 .frame(minWidth: 96)
@@ -256,8 +256,8 @@ struct RecordingControlBar: View {
         .animation(.easeInOut(duration: 0.25), value: captureManager.isRecording)
     }
 
-    private func startRecording(mode: MeetingMode) {
-        asrManager.currentMeetingMode = mode
+    private func startRecording(preset: ScenarioProfile) {
+        asrManager.currentPreset = preset
         let customer = selectedCustomer
         Task {
             do {
@@ -276,19 +276,23 @@ struct RecordingControlBar: View {
         }
     }
 
-    private func modeTint(_ mode: MeetingMode) -> Color {
-        switch mode {
-        case .chinese:   return Color(red: 0.22, green: 0.33, blue: 0.75)  // 钴蓝 Cobalt
-        case .bilingual: return Color(red: 0.78, green: 0.52, blue: 0.12)  // 琥珀 Amber
-        case .english:   return Color(red: 0.15, green: 0.50, blue: 0.38)  // 翡翠 Viridian
+    private func modeTint(_ mode: ScenarioProfile) -> Color {
+        switch mode.id {
+        case "zh":    return Color(red: 0.22, green: 0.33, blue: 0.75)  // 钴蓝
+        case "mix":   return Color(red: 0.78, green: 0.52, blue: 0.12)  // 琥珀
+        case "zh2en": return Color(red: 0.68, green: 0.14, blue: 0.26)  // 茜红
+        default:      return Color(red: 0.15, green: 0.50, blue: 0.38)  // 翡翠（en）
         }
     }
 
-    private func modeHelp(_ mode: MeetingMode) -> String {
-        switch mode {
-        case .chinese:   return "中文会议：纯中文识别转写，不调翻译模型"
-        case .bilingual: return "中英会议：中英混合识别，原文展示，不调翻译模型"
-        case .english:   return "英文会议：英文识别 + 中文翻译（需要 Ollama）"
+    // C6：修正 help 文案与代码实际行为（翻译方向/引擎）一致
+    private func modeHelp(_ mode: ScenarioProfile) -> String {
+        switch mode.id {
+        case "zh":    return "中文会议：SenseVoice 转写，标点丰富，不调翻译"
+        case "en":    return "英文会议：WhisperKit 转写，按段动态翻译（需要 Ollama）"
+        case "mix":   return "中英混说：SenseVoice 转写，按段动态翻译（需要 Ollama）"
+        case "zh2en": return "中转英：SenseVoice 中文转写 + Qwen 固定译英（需要 Ollama）"
+        default:      return ""
         }
     }
 }

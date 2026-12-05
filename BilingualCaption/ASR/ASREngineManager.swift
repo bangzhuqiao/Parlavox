@@ -5,50 +5,7 @@ import Foundation
 import AVFoundation
 import Combine
 
-// MARK: - Meeting Mode（3 固定场景）
-
-enum MeetingMode: String, CaseIterable, Identifiable {
-    case chinese   = "chinese"    // 中文会议
-    case bilingual = "bilingual"  // 中英会议
-    case english   = "english"    // 英文会议
-
-    var id: String { rawValue }
-
-    var displayName: String {
-        switch self {
-        case .chinese:   return "中文会议"
-        case .bilingual: return "中英会议"
-        case .english:   return "英文会议"
-        }
-    }
-
-    var icon: String {
-        switch self {
-        case .chinese:   return "text.bubble"
-        case .bilingual: return "text.bubble.2"
-        case .english:   return "globe"
-        }
-    }
-
-    var asrLanguage: String {
-        switch self {
-        case .chinese:   return "zh"
-        case .bilingual: return ""   // per-segment auto-detect
-        case .english:   return "en"
-        }
-    }
-
-    var sfLocale: String {
-        switch self {
-        case .chinese:   return "zh-CN"
-        case .bilingual: return "zh-CN"
-        case .english:   return "en-US"
-        }
-    }
-
-    // 中文会议不翻译；中英/英文会议都需要双语字幕
-    var needsTranslation: Bool { self != .chinese }
-}
+// MeetingMode 已由 ScenarioProfile（4 场景预设）取代（P0-B），此处删除。
 
 // MARK: - ASREngineManager（薄调度器）
 
@@ -58,7 +15,7 @@ final class ASREngineManager: ObservableObject {
     // MARK: - Published State（UI 绑定层）
 
     @Published var segments: [TranscriptSegment] = []
-    @Published var currentMeetingMode: MeetingMode = .english
+    @Published var currentPreset: ScenarioProfile = ScenarioProfile.preset(id: "en")
     @Published var currentSpeaker: String = "Speaker A"
     /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待校准"），true=真实分人
     @Published var speakerCalibrated = false
@@ -179,9 +136,9 @@ final class ASREngineManager: ObservableObject {
 
     /// 状态栏切换翻译模型后调用：立即重探（真实翻译探测，不是只查服务在线）
     func refreshTranslationAvailability() {
-        guard currentMeetingMode.needsTranslation else { return }
+        guard currentPreset.needsTranslation else { return }
         Task {
-            let ok = await translationCoordinator.prepare(for: currentMeetingMode)
+            let ok = await translationCoordinator.prepare(for: currentPreset)
             self.translationActive = ok
         }
     }
@@ -197,10 +154,10 @@ final class ASREngineManager: ObservableObject {
 
     // MARK: - Engine Factories
 
-    private func makeSFEngine(meetingMode: MeetingMode) -> SpeechAnalyzerEngine {
-        log("创建 partial 引擎: SFSpeechRecognizer[\(meetingMode.sfLocale)]")
+    private func makeSFEngine(preset: ScenarioProfile) -> SpeechAnalyzerEngine {
+        log("创建 partial 引擎: SFSpeechRecognizer[\(preset.sfLocale)]")
         let engine = SpeechAnalyzerEngine(
-            locale: Locale(identifier: meetingMode.sfLocale),
+            locale: Locale(identifier: preset.sfLocale),
             channel: .local,
             recordingStartMs: recordingStartMs
         )
@@ -227,8 +184,8 @@ final class ASREngineManager: ObservableObject {
         return engine
     }
 
-    private func makeWhisperEngine(meetingMode: MeetingMode) -> WhisperKitEngine {
-        let lang = meetingMode.asrLanguage
+    private func makeWhisperEngine(preset: ScenarioProfile) -> WhisperKitEngine {
+        let lang = preset.whisperLanguage
         log("创建 final 引擎: WhisperKit[\(lang.isEmpty ? "auto" : lang)], model=\(configuredWhisperModelId)")
         let engine = WhisperKitEngine(modelName: configuredWhisperModelId, language: lang, channel: .local)
         engine.setResultHandler { [weak self, weak engine] result in
@@ -260,12 +217,12 @@ final class ASREngineManager: ObservableObject {
 
     @Published private(set) var sessionCustomer: Customer? = nil
 
-    func start(recordingStartMs: Int64, meetingMode: MeetingMode, customer: Customer? = nil) async throws {
+    func start(recordingStartMs: Int64, preset: ScenarioProfile, customer: Customer? = nil) async throws {
         sessionCustomer = customer
         if let c = customer {
             NSLog("[ASREngineManager] 本场客户：%@，热词 %d 个", c.name, c.hotwords.count)
         }
-        currentMeetingMode = meetingMode
+        currentPreset = preset
         self.recordingStartMs = recordingStartMs
         isRecording = true
         segments = []
@@ -287,23 +244,23 @@ final class ASREngineManager: ObservableObject {
             Task { @MainActor in self?.watchdogCheck() }
         }
 
-        log("开始录制，模式: \(meetingMode.displayName)，翻译: \(meetingMode.needsTranslation ? "开" : "关")")
+        log("开始录制，模式: \(preset.displayName)，翻译: \(preset.needsTranslation ? "开" : "关")")
 
         // 启动5分钟 checkpoint，防崩溃丢失长会议内容
         RecordingCheckpoint.shared.startCheckpointing(
             startMs: recordingStartMs,
-            mode: meetingMode
+            mode: preset.displayName
         ) { [weak self] in self?.segments ?? [] }
 
         // SF：每次录音重建（locale 随模式变化），先用 selfSegmentation=true 自己切句
-        let sf = makeSFEngine(meetingMode: meetingMode)
+        let sf = makeSFEngine(preset: preset)
         sf.selfSegmentation = true
         sf.extraContextualWords = sessionCustomer?.hotwords ?? []  // 热词注入
         sfEngine = sf
         partialEngine = sf
         do {
             try await sf.start()
-            log("SFSpeechRecognizer[\(meetingMode.sfLocale)] 启动 ✅")
+            log("SFSpeechRecognizer[\(preset.sfLocale)] 启动 ✅")
         } catch {
             log("SFSpeechRecognizer 失败: \(error.localizedDescription)")
         }
@@ -312,10 +269,10 @@ final class ASREngineManager: ObservableObject {
         ensureWhisperLoaded()
 
         // 翻译可用性：真实探测（发一条测试翻译），不再只看"Ollama 在线"
-        if meetingMode.needsTranslation {
+        if preset.needsTranslation {
             translationStatus = "探测中…"
             Task {
-                let ok = await translationCoordinator.prepare(for: meetingMode)
+                let ok = await translationCoordinator.prepare(for: preset)
                 self.translationActive = ok
                 self.translationStatus = self.translationCoordinator.statusText
             }
@@ -387,8 +344,9 @@ final class ASREngineManager: ObservableObject {
             let meeting = MeetingLibrary.shared.createMeetingFromRecording(
                 segments: segsToSave,
                 durationSeconds: dur,
-                languageMode: currentMeetingMode.displayName,
-                customerId: sessionCustomer?.id
+                languageMode: currentPreset.displayName,
+                customerId: sessionCustomer?.id,
+                presetId: currentPreset.id
             )
             sessionCustomer = nil
             currentMeetingId = meeting.id
@@ -443,7 +401,7 @@ final class ASREngineManager: ObservableObject {
         whisperLoaded = false
         pendingModelId = wantModel
         ASREngineManager.isWhisperActive = false
-        let wk = makeWhisperEngine(meetingMode: currentMeetingMode)
+        let wk = makeWhisperEngine(preset: currentPreset)
         whisperEngine = wk
         wk.sessionHotwords = sessionCustomer?.hotwords ?? []  // C1: 创建即同步（唯一赋值点）
         log("WhisperKit 加载中（首次需下载模型 + CoreML 编译）: \(wantModel)")
@@ -488,13 +446,13 @@ final class ASREngineManager: ObservableObject {
 
     private func activateWhisperIfRecording() {
         guard isRecording, whisperLoaded, let wk = whisperEngine else { return }
-        wk.beginSession(language: currentMeetingMode.asrLanguage, recordingStartMs: recordingStartMs)
+        wk.beginSession(language: currentPreset.whisperLanguage, recordingStartMs: recordingStartMs)
         // 先把 SF 正在说的那句收尾——此时 whisperActive 还是 false，
         // final 能正常落地进 segments 并触发翻译；顺序反了这句会被静默丢掉
         sfEngine?.resetUtterance(emitFinal: true)
         sfEngine?.selfSegmentation = false
         whisperActive = true
-        log("WhisperKit 接管 final（语言: \(currentMeetingMode.asrLanguage.isEmpty ? "自动" : currentMeetingMode.asrLanguage)）")
+        log("WhisperKit 接管 final（语言: \(currentPreset.whisperLanguage.isEmpty ? "自动" : currentPreset.whisperLanguage)）")
     }
 
     // MARK: - 持续看门狗
@@ -516,7 +474,7 @@ final class ASREngineManager: ObservableObject {
         let old = sfEngine
         // Whisper 未接管时，先把旧引擎嘴里的半句落地，避免重建丢内容
         if !whisperActive { old?.resetUtterance(emitFinal: true) }
-        let sf = makeSFEngine(meetingMode: currentMeetingMode)
+        let sf = makeSFEngine(preset: currentPreset)
         sf.selfSegmentation = !whisperActive
         sf.extraContextualWords = sessionCustomer?.hotwords ?? []  // 看门狗重建时保持热词
         sfEngine = sf
@@ -557,7 +515,7 @@ final class ASREngineManager: ObservableObject {
             speakerTracker.handlePartial(result: result, in: &segments)
             // 实时译文：partial 也送翻译（协调器内节流+单飞+代次失效），
             // 英文会议不再等整句定稿 + qwen 推理完才出中文——之前"没有实时中文字幕"的结构性根因
-            if currentMeetingMode.needsTranslation,
+            if currentPreset.needsTranslation,
                let pid = speakerTracker.currentPartialId {
                 translationCoordinator.dispatchPartial(
                     text: text,

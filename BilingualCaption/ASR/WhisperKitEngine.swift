@@ -338,23 +338,25 @@ final class WhisperKitEngine: ASREngine, @unchecked Sendable {
         }
         guard !job.samples.isEmpty, let wk = whisperKit else { return }
 
-        let lang: String? = job.language.isEmpty ? nil : job.language
+        // P0-B：按预设显式配置，全部参数显式禁止依赖默认值。
+        // detectLanguage 永久废弃：A/B 实证证明在 whisper-small 上锁定英文，输出英文翻译（RTF 0.056，无用）。
+        let lang = job.language   // 预设已保证非空（ScenarioProfile.whisperLanguage）
         var options = DecodingOptions(
             task: .transcribe,
             language: lang,
             temperature: 0.0,
-            temperatureFallbackCount: 2,  // 温度梯度回退，提高标点覆盖率
-            usePrefillPrompt: true,       // 预填充语言/任务 token，引导模型输出完整标点
-            detectLanguage: lang == nil,
-            skipSpecialTokens: true,      // true：过滤 <|endoftext|> 等特殊 token，保留标点
+            temperatureFallbackCount: 2,
+            usePrefillPrompt: true,
+            detectLanguage: false,        // 永久 false：A/B 对决证伪，不受 lang 是否为空影响
+            skipSpecialTokens: true,
             withoutTimestamps: false,
             wordTimestamps: false,
-            suppressBlank: true,          // 抑制纯空白输出，减少无标点片段
+            suppressBlank: true,
             compressionRatioThreshold: 2.4,
             logProbThreshold: -1.0
         )
-        // 英文标点引子：给解码器一段标点丰富的上文做条件，tiny/small 的英文标点
-        // 覆盖率会明显改善（Whisper 的输出风格强烈跟随 prompt）
+        // primer 按预设策略：en→英文引子；zh/mix/zh2en→中文引子；无热词→nil
+        // 热词幻觉风险已知：英文引子热词会顶替声学事实（Anthropic→Ansible 教训），仅用词典命中词
         if let primer = buildWhisperPrimer(
             lang: lang,
             globalWords: DictionaryManager.shared.allWords,
