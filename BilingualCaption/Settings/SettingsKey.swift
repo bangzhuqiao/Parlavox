@@ -37,7 +37,13 @@ enum SettingsKey: String {
 
     // MARK: - UI / Panel
     case panelOpacity            = "panelOpacity"
-    case subtitleDemoMode        = "subtitleDemoMode"
+    case subtitleFontSize        = "subtitleFontSize"
+    case subtitleRowCount        = "subtitleRowCount"
+    case subtitleFontName        = "subtitleFontName"
+    case subtitleLocked          = "subtitleLocked"
+    case subtitleClickThrough    = "subtitleClickThrough"
+    // 注：4a7d25f 引入的两个浮动面板旧 key（UX-4 回退）已从代码删除，
+    //     UserDefaults 中可能残留但无害，自然消亡，不做迁移清理。
     case dictationLocale         = "dictationLocale"
     case customDictionary        = "customDictionary"
 

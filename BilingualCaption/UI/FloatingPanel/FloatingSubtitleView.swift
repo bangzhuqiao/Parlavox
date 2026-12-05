@@ -3,125 +3,117 @@
 
 import SwiftUI
 
-// MARK: - 演示模式纯函数（mirror 测试覆盖）
+// MARK: - 行模型与纯函数（mirror 测试覆盖）
 
-/// 译文优先，无译文回落原文（中英模式不翻译，演示时绝不能空白）
-func demoRowText(original: String, translated: String?) -> String {
-    if let t = translated, !t.isEmpty { return t }
-    return original
+/// 行模型：final 用段 id，partial 恒为 "live"
+/// 身份稳定是 partial 不跳帧的关键——旧版每次 partial 更新都重建视图导致闪烁，
+/// "live" 固定 id 让 SwiftUI 原地刷新文本而非销毁重建
+struct SubtitleRow: Identifiable {
+    let id: String
+    let original: String
+    let translated: String?
+    let isPartial: Bool
 }
 
-/// 最近 1 条 final + 当前 partial（大字占空间）
-func demoSlice(segments: [TranscriptSegment]) -> [TranscriptSegment] {
-    let finals   = Array(segments.filter { $0.type == .final   }.suffix(1))
-    let partials = Array(segments.filter { $0.type == .partial }.suffix(1))
-    return finals + partials
+/// 只扫尾部 20 段（长会议 O(1)），取最近 finalRowCount 条 final + 当前 partial
+func buildSubtitleRows(segments: [TranscriptSegment], finalRowCount: Int) -> [SubtitleRow] {
+    let tail     = segments.suffix(20)
+    let finals   = tail.filter { $0.type == .final }.suffix(finalRowCount)
+    let partial  = tail.last(where: { $0.type == .partial })
+    return finals.map {
+        SubtitleRow(id: $0.id.uuidString, original: $0.originalText, translated: $0.translatedText, isPartial: false)
+    } + (partial.map {
+        [SubtitleRow(id: "live", original: $0.originalText, translated: $0.translatedText, isPartial: true)]
+    } ?? [])
 }
+
+/// 原文小行字号：主行的 62%，下限 10pt
+func originalRowSize(base: Double) -> Double { max(10, base * 0.62) }
+
+// MARK: - 主视图
 
 struct FloatingSubtitleView: View {
     @ObservedObject var asrManager: ASREngineManager
     @ObservedObject private var settings = SettingsManager.shared
 
-    // 标准模式：最近 2 条 final + 当前 partial（共最多 3 行）
-    private var displaySegments: [TranscriptSegment] {
-        let finals   = Array(asrManager.segments.filter { $0.type == .final   }.suffix(2))
-        let partials = Array(asrManager.segments.filter { $0.type == .partial }.suffix(1))
-        return finals + partials
+    private var rows: [SubtitleRow] {
+        buildSubtitleRows(segments: asrManager.segments, finalRowCount: Int(settings.subtitleRowCount))
     }
 
     var body: some View {
-        Group {
-            if settings.subtitleDemoMode { demoBody } else { standardBody }
+        VStack(alignment: .leading, spacing: 4) {
+            if rows.isEmpty {
+                Text("等待说话…")
+                    .font(.system(size: 14))
+                    .foregroundColor(.white.opacity(0.35))
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+            } else {
+                ForEach(rows) { row in
+                    SubtitleRowView(row: row,
+                                   baseSize: settings.subtitleFontSize,
+                                   fontName: settings.subtitleFontName)
+                }
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(.vertical, 6)
-        .onChange(of: settings.subtitleDemoMode) { _, _ in
-            FloatingSubtitlePanel.shared.applyDemoAppearance()
+        // 新段进入/旧段退出平滑过渡（0.22s）——rows.id 列表变化触发动画
+        .animation(.easeInOut(duration: 0.22), value: rows.map(\.id))
+        .onChange(of: settings.subtitleLocked) { _, _ in
+            FloatingSubtitlePanel.shared.applyInteractionSettings()
         }
-    }
-
-    // MARK: 标准模式（逐行搬入，零修改）
-
-    @ViewBuilder private var standardBody: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if displaySegments.isEmpty {
-                Text("等待说话…")
-                    .font(.system(size: 13))
-                    .foregroundColor(.white.opacity(0.35))
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-            } else {
-                ForEach(displaySegments) { seg in
-                    CompactSegmentRow(segment: seg)
-                }
-            }
-        }
-    }
-
-    // MARK: 演示模式
-
-    @ViewBuilder private var demoBody: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            let rows = demoSlice(segments: asrManager.segments)
-            if rows.isEmpty {
-                Text("等待说话…")
-                    .font(.system(size: 20))
-                    .foregroundColor(.white.opacity(0.4))
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 10)
-            } else {
-                ForEach(rows) { seg in
-                    DemoSegmentRow(segment: seg)
-                }
-            }
+        .onChange(of: settings.subtitleClickThrough) { _, _ in
+            FloatingSubtitlePanel.shared.applyInteractionSettings()
         }
     }
 }
 
-struct CompactSegmentRow: View {
-    let segment: TranscriptSegment
-    private var isPartial: Bool { segment.type == .partial }
+// MARK: - 行视图
+
+struct SubtitleRowView: View {
+    let row: SubtitleRow
+    let baseSize: Double
+    let fontName: String
+
+    private var smallSize: Double { originalRowSize(base: baseSize) }
+    private var opacity: Double { row.isPartial ? 0.60 : 1.0 }
+    private var smallOpacity: Double { row.isPartial ? 0.35 : 0.50 }
+
+    private func makeFont(size: Double, weight: Font.Weight) -> Font {
+        fontName.isEmpty
+            ? .system(size: size, weight: weight)
+            : .custom(fontName, size: size).weight(weight)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
-            // 原文（主行）
-            Text(segment.originalText)
-                .font(.system(size: 15, weight: isPartial ? .regular : .semibold))
-                .italic(isPartial)
-                .foregroundColor(isPartial ? .white.opacity(0.5) : .white)
-                .lineLimit(2)
-                .fixedSize(horizontal: false, vertical: true)
-
-            // 译文（次行，如有）
-            if let t = segment.translatedText, !t.isEmpty {
-                Text(t)
-                    .font(.system(size: 12))
-                    .foregroundColor(.white.opacity(isPartial ? 0.35 : 0.65))
+            if let t = row.translated, !t.isEmpty {
+                // 有译文：原文小字在上 + 译文大字在下
+                Text(row.original)
+                    .font(makeFont(size: smallSize, weight: .regular))
+                    .italic(row.isPartial)
+                    .foregroundColor(.white.opacity(smallOpacity))
                     .lineLimit(1)
+
+                Text(t)
+                    .font(makeFont(size: baseSize, weight: .semibold))
+                    .italic(row.isPartial)
+                    .foregroundColor(.white.opacity(opacity))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                // 无译文（中英模式）：原文直接大字，不缩小
+                Text(row.original)
+                    .font(makeFont(size: baseSize, weight: .semibold))
+                    .italic(row.isPartial)
+                    .foregroundColor(.white.opacity(opacity))
+                    .lineLimit(3)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 4)
-        .background(
-            isPartial ? Color.clear : Color.white.opacity(0.06)
-        )
-    }
-}
-
-// MARK: - 演示模式行组件（CompactSegmentRow 一个字节都不改）
-
-struct DemoSegmentRow: View {
-    let segment: TranscriptSegment
-    private var isPartial: Bool { segment.type == .partial }
-
-    var body: some View {
-        Text(demoRowText(original: segment.originalText, translated: segment.translatedText))
-            .font(.system(size: 26, weight: .semibold))
-            .italic(isPartial)
-            .foregroundColor(.white.opacity(isPartial ? 0.55 : 1.0))
-            .lineLimit(3)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14)
-            .padding(.vertical, 6)
+        .background(row.isPartial ? Color.clear : Color.white.opacity(0.06))
     }
 }

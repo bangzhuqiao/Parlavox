@@ -16,6 +16,7 @@ enum SettingsSectionItem: String, CaseIterable, Hashable {
     case recognition = "语音识别"
     case translation = "翻译"
     case insight     = "客户洞察"
+    case subtitle    = "悬浮字幕"
     case vad = "语音活动检测"
     case privacy = "隐私与数据"
     case shortcuts = "快捷键"
@@ -29,6 +30,7 @@ enum SettingsSectionItem: String, CaseIterable, Hashable {
         case .recognition: return "waveform.and.mic"
         case .translation: return "globe"
         case .insight:     return "person.text.rectangle"
+        case .subtitle:    return "rectangle.on.rectangle"
         case .vad: return "waveform"
         case .privacy: return "lock.shield"
         case .shortcuts: return "keyboard"
@@ -58,6 +60,7 @@ struct SettingsView: View {
                 case .recognition: RecognitionSettingsView()
                 case .translation: TranslationSettingsView()
                 case .insight:     InsightSettingsView()
+                case .subtitle:    SubtitleSettingsView()
                 case .vad: VADSettingsView()
                 case .privacy: PrivacySettingsView()
                 case .shortcuts: ShortcutsSettingsView()
@@ -740,6 +743,65 @@ struct AboutSettingsView: View {
         }
         .frame(maxWidth: .infinity)
         .navigationTitle("关于")
+    }
+}
+
+// MARK: - Floating Subtitle Settings
+
+struct SubtitleSettingsView: View {
+    @ObservedObject private var settings = SettingsManager.shared
+
+    private let fontOptions: [(name: String, label: String)] = [
+        ("",             "系统默认"),
+        ("PingFang SC",  "苹方"),
+        ("Songti SC",    "宋体"),
+        ("Kaiti SC",     "楷体"),
+        ("Menlo",        "等宽 Menlo"),
+    ]
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                AppSettingsSection(title: "外观",
+                    description: "调整浮动字幕的字号、行数与字体。重启应用前实时生效。") {
+                    HStack {
+                        Text("透明度").frame(width: 72, alignment: .trailing)
+                        Slider(value: $settings.panelOpacity, in: 0.3...1.0, step: 0.05)
+                        Text(String(format: "%.0f%%", settings.panelOpacity * 100))
+                            .frame(width: 36).monospacedDigit()
+                    }
+                    HStack {
+                        Text("字号").frame(width: 72, alignment: .trailing)
+                        Slider(value: $settings.subtitleFontSize, in: 13...32, step: 1)
+                        Text("\(Int(settings.subtitleFontSize)) pt").frame(width: 36).monospacedDigit()
+                    }
+                    HStack {
+                        Text("显示行数").frame(width: 72, alignment: .trailing)
+                        Stepper("\(Int(settings.subtitleRowCount)) 行 final",
+                                value: $settings.subtitleRowCount, in: 1...5, step: 1)
+                    }
+                    HStack {
+                        Text("字体").frame(width: 72, alignment: .trailing)
+                        Picker("", selection: $settings.subtitleFontName) {
+                            ForEach(fontOptions, id: \.name) { opt in
+                                Text(opt.label).tag(opt.name)
+                            }
+                        }
+                        .frame(width: 160).labelsHidden()
+                    }
+                }
+
+                AppSettingsSection(title: "交互",
+                    description: "锁定后不可拖动缩放；鼠标穿透开启后须回此处关闭。") {
+                    Toggle("锁定位置", isOn: $settings.subtitleLocked)
+                        .help("锁定后悬浮字幕不可拖动和调整大小")
+                    Toggle("鼠标穿透", isOn: $settings.subtitleClickThrough)
+                        .help("点击穿透到下层应用；开启后面板不响应鼠标，须回此处关闭")
+                }
+            }
+            .padding(20)
+        }
+        .navigationTitle("悬浮字幕")
     }
 }
 
