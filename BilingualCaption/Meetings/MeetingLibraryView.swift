@@ -66,12 +66,12 @@ struct MeetingLibraryView: View {
         HStack(spacing: 0) {
             LibraryFolderPanel(library: library, state: state)
                 .frame(width: displayLeftWidth)
-                .zIndex(1)   // handle 悬浮在 ColumnDivider 上方
 
             ColumnDivider(
                 onDrag: { delta in layout.leftDraft = clampLeftWidth((layout.leftDraft ?? displayLeftWidth) + delta) },
                 onEnd:  { if let d = layout.leftDraft { leftManualWidth = Double(d); layout.leftDraft = nil } },
-                onDoubleClick: { leftManualWidth = 0 }
+                onDoubleClick: { leftManualWidth = 0 },
+                collapseHandle: (leftCollapsed, { leftCollapsed.toggle() })
             )
 
             MeetingListPanel(library: library, state: state)
@@ -128,17 +128,30 @@ struct LibraryFolderPanel: View {
     @AppStorage("meetingLib.leftCollapsed") private var leftCollapsed = false
 
     var body: some View {
+        Group {
+            if leftCollapsed { collapsedRail } else { expandedPanel }
+        }
+        .background(Color.secondary.opacity(0.04))
+        .background(
+            Button("") { leftCollapsed.toggle() }
+                .keyboardShortcut("s", modifiers: [.option, .command])
+                .opacity(0)
+        )
+    }
+
+    // MARK: 展开态（无任何折叠条件）
+
+    @ViewBuilder private var expandedPanel: some View {
         VStack(spacing: 0) {
-            // 头部：折叠时只保留新建文件夹按钮居中；展开时正常标题布局
             HStack {
-                if !leftCollapsed { Text("会议库").font(.headline) }
+                Text("会议库").font(.headline)
                 Spacer()
                 Button { state.showNewFolder = true } label: {
                     Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
                 }
                 .buttonStyle(.plain).help("新建文件夹")
             }
-            .padding(.horizontal, leftCollapsed ? 8 : 12).padding(.vertical, 10)
+            .padding(.horizontal, 12).padding(.vertical, 10)
 
             Divider()
 
@@ -147,16 +160,14 @@ struct LibraryFolderPanel: View {
                     LibraryFolderButton(
                         icon: "tray.full.fill", name: "全部会议",
                         count: library.activeMeetings.count,
-                        color: .accentColor, isSelected: state.selectedFolderId == nil,
-                        collapsed: leftCollapsed
+                        color: .accentColor, isSelected: state.selectedFolderId == nil
                     ) { state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
 
                     LibraryFolderButton(
                         icon: "tray", name: "未分类",
                         count: library.meetings(inFolder: nil).count,
                         color: .secondary,
-                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId,
-                        collapsed: leftCollapsed
+                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
                     ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                     .dropDestination(for: String.self) { payload, _ in
                         parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
@@ -165,20 +176,19 @@ struct LibraryFolderPanel: View {
                     }
 
                     if !library.folders.isEmpty {
-                        if !leftCollapsed { Divider().padding(.horizontal, 8).padding(.vertical, 2) }
+                        Divider().padding(.horizontal, 8).padding(.vertical, 2)
                         ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
                             LibraryFolderRow(folder: folder, library: library, state: state)
                         }
                     }
 
-                    if !leftCollapsed { Divider().padding(.horizontal, 8).padding(.vertical, 4) }
+                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
 
                     LibraryFolderButton(
                         icon: "trash.fill", name: "垃圾箱",
                         count: library.trashedMeetings.count,
                         color: library.trashedMeetings.isEmpty ? .secondary : .red,
-                        isSelected: state.selectedFolderId == NoteFolder.trashId,
-                        collapsed: leftCollapsed
+                        isSelected: state.selectedFolderId == NoteFolder.trashId
                     ) { state.selectedFolderId = NoteFolder.trashId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
                     .dropDestination(for: String.self) { payload, _ in
                         parseDragPayload(payload).forEach { library.deleteMeeting($0) }
@@ -186,55 +196,96 @@ struct LibraryFolderPanel: View {
                         return true
                     }
 
-                    // MARK: 客户区
-                    if !leftCollapsed { Divider().padding(.horizontal, 8).padding(.vertical, 4) }
+                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
 
                     HStack {
-                        if !leftCollapsed {
-                            Text("客户").font(.caption).foregroundColor(.secondary)
-                            Spacer()
-                        }
+                        Text("客户").font(.caption).foregroundColor(.secondary)
+                        Spacer()
                         Button { state.showNewCustomer = true } label: {
                             Image(systemName: "person.badge.plus").foregroundColor(.secondary)
                         }
                         .buttonStyle(.plain).help("新建客户")
-                        if leftCollapsed { Spacer() }
                     }
-                    .padding(.horizontal, leftCollapsed ? 8 : 10).padding(.vertical, 2)
+                    .padding(.horizontal, 10).padding(.vertical, 2)
 
                     ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
                         LibraryCustomerRow(customer: customer, library: library, state: state, customerLibrary: customerLibrary)
                     }
                 }
-                .padding(.vertical, 6).padding(.horizontal, leftCollapsed ? 2 : 4)
+                .padding(.vertical, 6).padding(.horizontal, 4)
             }
-            .frame(maxHeight: .infinity)   // 保证 ScrollView 填满剩余高度，图标不消失
+            .frame(maxHeight: .infinity)
         }
         .frame(maxHeight: .infinity)
-        .background(Color.secondary.opacity(0.04))
-        // 折叠/展开 handle：悬浮在右侧边框
-        .overlay(alignment: .trailing) {
-            Button { leftCollapsed.toggle() } label: {
-                Image(systemName: leftCollapsed ? "chevron.right" : "chevron.left")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundColor(.secondary)
-                    .frame(width: 14, height: 36)
-                    .background(
-                        RoundedRectangle(cornerRadius: 5)
-                            .fill(Color(NSColor.controlBackgroundColor))
-                            .shadow(color: .black.opacity(0.12), radius: 2, x: 1, y: 0)
-                    )
+    }
+
+    // MARK: 折叠态图标轨（独立视图树，52pt，无任何展开态残留）
+
+    @ViewBuilder private var collapsedRail: some View {
+        VStack(spacing: 0) {
+            Button { state.showNewFolder = true } label: {
+                Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
             }
-            .buttonStyle(.plain)
-            .offset(x: 10)
-            .help(leftCollapsed ? "展开侧栏 ⌥⌘S" : "折叠侧栏 ⌥⌘S")
+            .buttonStyle(.plain).help("新建文件夹")
+            .padding(.vertical, 10)
+
+            Divider()
+
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(spacing: 2) {
+                    LibraryFolderButton(
+                        icon: "tray.full.fill", name: "全部会议",
+                        count: library.activeMeetings.count,
+                        color: .accentColor, isSelected: state.selectedFolderId == nil,
+                        collapsed: true
+                    ) { state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
+
+                    LibraryFolderButton(
+                        icon: "tray", name: "未分类",
+                        count: library.meetings(inFolder: nil).count,
+                        color: .secondary,
+                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId,
+                        collapsed: true
+                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
+                    .dropDestination(for: String.self) { payload, _ in
+                        parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
+                        state.selectedMeetingIds = []; state.selectionAnchor = nil
+                        return true
+                    }
+
+                    ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
+                        LibraryFolderRow(folder: folder, library: library, state: state)
+                    }
+
+                    LibraryFolderButton(
+                        icon: "trash.fill", name: "垃圾箱",
+                        count: library.trashedMeetings.count,
+                        color: library.trashedMeetings.isEmpty ? .secondary : .red,
+                        isSelected: state.selectedFolderId == NoteFolder.trashId,
+                        collapsed: true
+                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
+                    .dropDestination(for: String.self) { payload, _ in
+                        parseDragPayload(payload).forEach { library.deleteMeeting($0) }
+                        state.selectedMeetingIds = []; state.selectionAnchor = nil
+                        return true
+                    }
+
+                    Button { state.showNewCustomer = true } label: {
+                        Image(systemName: "person.badge.plus").foregroundColor(.secondary)
+                    }
+                    .buttonStyle(.plain).help("新建客户")
+                    .padding(.vertical, 4)
+
+                    ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
+                        LibraryCustomerRow(customer: customer, library: library, state: state, customerLibrary: customerLibrary)
+                    }
+                }
+                .padding(.vertical, 6).padding(.horizontal, 2)
+            }
+            .frame(maxHeight: .infinity)
         }
-        // ⌥⌘S 快捷键
-        .background(
-            Button("") { leftCollapsed.toggle() }
-                .keyboardShortcut("s", modifiers: [.option, .command])
-                .opacity(0)
-        )
+        .frame(width: 52)
+        .frame(maxHeight: .infinity)
     }
 }
 
@@ -364,6 +415,7 @@ struct ColumnDivider: View {
     let onDrag: (CGFloat) -> Void   // 传增量 delta
     let onEnd: () -> Void
     let onDoubleClick: () -> Void
+    var collapseHandle: (isCollapsed: Bool, action: () -> Void)? = nil
 
     @StateObject private var s = ColumnDividerState()
 
@@ -373,6 +425,23 @@ struct ColumnDivider: View {
             .frame(width: 1)
             .padding(.horizontal, 3)
             .contentShape(Rectangle())
+            .overlay {
+                if let h = collapseHandle {
+                    Button(action: h.action) {
+                        Image(systemName: h.isCollapsed ? "chevron.right" : "chevron.left")
+                            .font(.system(size: 9, weight: .semibold))
+                            .foregroundColor(.secondary)
+                            .frame(width: 14, height: 36)
+                            .background(
+                                RoundedRectangle(cornerRadius: 5)
+                                    .fill(Color(NSColor.controlBackgroundColor))
+                                    .shadow(color: .black.opacity(0.12), radius: 2, x: 1, y: 0)
+                            )
+                    }
+                    .buttonStyle(.plain)
+                    .help(h.isCollapsed ? "展开侧栏 ⌥⌘S" : "折叠侧栏 ⌥⌘S")
+                }
+            }
             .simultaneousGesture(
                 DragGesture(minimumDistance: 1)
                     .onChanged { v in
