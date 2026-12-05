@@ -21,8 +21,9 @@ final class TranslationCoordinator {
     /// 单飞：上一个 partial 翻译没回来之前不发新的（16GB 机器 qwen 与 ASR 并发，必须保守）
     private var partialInFlight = false
     private var lastPartialAt = Date.distantPast
-    /// 代次计数：final 派发或新 partial 派发都会使在途旧 partial 结果失效，防止旧译文覆盖新内容
     private var partialGen = 0
+    // R1: 预设翻译方向（prepare(for:) 时注入），zh2en 预设固定 zh→en，其余按段动态
+    private var presetDirection: TranslationDirection = .perSegment
 
     // MARK: - Lifecycle
 
@@ -31,6 +32,7 @@ final class TranslationCoordinator {
     /// 这就是为什么之前"检查了可用"但英文字幕一直没有中文。
     @discardableResult
     func prepare(for preset: ScenarioProfile) async -> Bool {
+        presetDirection = preset.translationDirection   // R1: 存入方向，translationDirection() 消费
         guard preset.needsTranslation else {
             isEnabled = false
             statusText = "未启用"
@@ -148,8 +150,10 @@ final class TranslationCoordinator {
     /// 翻译方向：WhisperKit 返回 ISO 语言码时直接使用，
     /// SF 引擎返回 locale identifier（非实际语言）时退化为 CJK 比例兜底。
     func translationDirection(text: String, detectedLang: String?) -> String {
+        // R1: zh2en 预设固定 zh→en（枚举值真正被消费的地方）
+        if case .zhToEn = presetDirection { return "zh→en" }
+        // .perSegment：按段 CJK 比例动态判向（旧 bilingual/english 实际行为，C2 实证）
         let lang = detectedLang ?? ""
-        // SF 引擎以 locale.identifier 形式返回（如 zh-CN），不代表实际语言
         let isSFLocale = lang == "zh-CN" || lang == "zh_CN" || lang == "en-US"
         if !isSFLocale && (lang.hasPrefix("zh") || lang.hasPrefix("cmn")) {
             return "zh→en"

@@ -51,12 +51,11 @@ struct ScenarioProfileTests {
         #expect(ScenarioProfile.preset(id: "zh2en").needsTranslation == true)
     }
 
-    @Test("旧 MeetingMode 迁移映射")
-    func migrationMapping() {
-        #expect(ScenarioProfile.migratedFromMeetingMode("chinese").id == "zh")
-        #expect(ScenarioProfile.migratedFromMeetingMode("bilingual").id == "mix")
-        #expect(ScenarioProfile.migratedFromMeetingMode("english").id == "en")
-        #expect(ScenarioProfile.migratedFromMeetingMode("auto").id == "zh")  // 未知→默认
+    @Test("preset(id:) 兜底 zh（统一替代 migratedFromMeetingMode，R3 删除死函数）")
+    func unknownPresetFallback() {
+        // chinese/bilingual/english 旧值通过 preset(id:) 兜底查询
+        #expect(ScenarioProfile.preset(id: "chinese").id == "zh")  // 兜底 zh（不认识→zh）
+        #expect(ScenarioProfile.preset(id: "auto").id == "zh")
     }
 
     @Test("translationDirection 全表（C2 映射表钉住）")

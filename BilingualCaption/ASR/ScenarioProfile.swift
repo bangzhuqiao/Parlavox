@@ -77,14 +77,6 @@ struct ScenarioProfile: Identifiable, Hashable {
         presets.first { $0.id == id } ?? presets[0]
     }
 
-    // MARK: - 旧 MeetingMode 迁移映射
-
-    static func migratedFromMeetingMode(_ rawValue: String) -> ScenarioProfile {
-        switch rawValue {
-        case "chinese":   return preset(id: "zh")
-        case "bilingual": return preset(id: "mix")   // bilingual→mix，翻译语义等价
-        case "english":   return preset(id: "en")
-        default:          return preset(id: "zh")
-        }
-    }
+    // migratedFromMeetingMode 已删除（R3）：RecordingCheckpoint 存 displayName String 仅展示用，
+    // 无 presetId-based 崩溃恢复路径，函数无调用点，删除避免死代码歧义。
 }

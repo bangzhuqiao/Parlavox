@@ -54,7 +54,7 @@ grep -c "migrateLegacyIfNeeded" BilingualCaption/Meetings/MeetingLibrary.swift
 
 ## 依赖安装（sherpa-onnx binary artifact，重启免疫）
 
-Package.swift 包含 sherpa-onnx 2.0.3，其 XCFramework 约 400MB，SPM resolve 时从 GitHub releases 下载。
+Package.swift 包含 sherpa-onnx 2.0.3，macOS 侧实际 4 个 artifact 约 37MB（SherpaOnnxMacOS 14MB + OnnxruntimeMacOS 22.6MB + 两个 Shared 变体）。SPM resolve 时从 GitHub releases 下载，全平台声明但 macOS 构建只链接 macOS 变体。
 **若网络超时**（国内常见），手工放置步骤：
 
 ```bash

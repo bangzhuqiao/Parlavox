@@ -40,6 +40,7 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     private let silenceSamplesNeeded: Int = 48000   // 3s
     private let minSpeechSamples: Int = 4800        // 0.3s
     private let maxBufferSamples: Int = 480000       // 30s
+    private let overlapSamples: Int = 80000          // R7: 5s 重叠，flush 后保留尾部入下轮 buffer
     private let silenceEnergyThreshold: Float = 0.001
 
     // 录音起点（由 ASREngineManager 注入）
@@ -125,7 +126,8 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
 
         let samples = audioBuffer
         let startSample = totalSamplesReceived - samples.count
-        audioBuffer = []
+        // R7: 5s 重叠——保留尾部 overlapSamples 进下轮 buffer，mergeOverlap 才有内容可去重
+        audioBuffer = Array(samples.suffix(overlapSamples))
         speechSampleCount = 0
 
         // 在 Task.detached 里做 CPU 密集转写，不阻塞 main actor

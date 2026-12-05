@@ -7,6 +7,8 @@
 
 import Foundation
 
+// R10: shared 单例豁免说明——管理磁盘级全局资源（模型文件），进程内唯一实例，
+// 与 CustomerLibrary.shared / InsightSettings.shared 同等地位，不新增业务单例。
 @MainActor
 final class SenseVoiceModelManager: ObservableObject {
 

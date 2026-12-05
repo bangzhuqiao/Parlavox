@@ -15,7 +15,11 @@ final class ASREngineManager: ObservableObject {
     // MARK: - Published State（UI 绑定层）
 
     @Published var segments: [TranscriptSegment] = []
-    @Published var currentPreset: ScenarioProfile = ScenarioProfile.preset(id: "en")
+    @Published var currentPreset: ScenarioProfile = ScenarioProfile.preset(
+        id: UserDefaults.standard.string(forKey: SettingsKey.scenarioPresetId.rawValue) ?? "zh"
+    ) {
+        didSet { UserDefaults.standard.set(currentPreset.id, forKey: SettingsKey.scenarioPresetId.rawValue) }
+    }
     @Published var currentSpeaker: String = "Speaker A"
     /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待校准"），true=真实分人
     @Published var speakerCalibrated = false
@@ -174,7 +178,10 @@ final class ASREngineManager: ObservableObject {
             try await sv.start()
             senseVoiceEngine = sv
         } catch {
-            log("SenseVoice 启动失败: \(error.localizedDescription)")
+            // R6: 文件字节对但内容损坏/内存不足/recognizer 构造失败时降级 WhisperKit
+            // 不能静默失败——否则整场会议没有任何 final 引擎
+            log("SenseVoice 启动失败，降级 WhisperKit[\(currentPreset.whisperLanguage)]: \(error.localizedDescription)")
+            ensureWhisperLoaded()
         }
     }
 
@@ -355,10 +362,14 @@ final class ASREngineManager: ObservableObject {
         // 先让两个引擎把最后一句吐出来，再建笔记
         await partialEngine?.stop()
         if whisperActive { await whisperEngine?.flush() }
-        // 结果经 Task{@MainActor} 回来，让出几次主线程等它们落到 segments 里
+        // 等 Whisper/SF 的 Task{@MainActor} 结果落到 segments
         for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
 
+        // R5: SenseVoice stop() 内部 flush 完后再等一轮，
+        // 否则 resultHandler Task 到达 MainActor 时 isRecording 已 false → guard 丢掉最后一句
         await senseVoiceEngine?.stop()
+        for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
+
         isRecording = false
         whisperActive = false
         partialEngine = nil
