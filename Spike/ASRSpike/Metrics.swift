@@ -1,6 +1,22 @@
 // ASR Spike — 自动指标
 // CER / RTF / 标点密度 / 热词命中率 / 首字延迟
 
+/// 字符级前后缀重叠去重：找 a 的最长后缀与 b 的最长前缀的公共部分，
+/// 返回去掉该重叠前缀后的 b（中文按字、英文按字母，天然兼容）。
+/// maxLookback：最多向前看的字符数（防止超长段误匹配）
+func mergeOverlap(_ a: String, _ b: String, maxLookback: Int = 100) -> String {
+    let aChars = Array(a), bChars = Array(b)
+    let lookback = min(maxLookback, aChars.count, bChars.count)
+    guard lookback > 0 else { return b }
+    var bestLen = 0
+    for len in 1...lookback {
+        if aChars[(aChars.count - len)...] == bChars[..<len] {
+            bestLen = len
+        }
+    }
+    return String(bChars.dropFirst(bestLen))
+}
+
 /// 字符级编辑距离 / 参考长度（字符 CER）
 func cerDistance(ref: String, hyp: String) -> Double {
     let r = Array(ref), h = Array(hyp)

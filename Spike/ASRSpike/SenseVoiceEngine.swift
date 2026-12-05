@@ -26,7 +26,7 @@ func runSenseVoice(wav: WavFile, modelDir: String, hotwords: [String]) -> Engine
     let overlapSize = 5 * 16000  // 5s
 
     let samples = wav.samples
-    var allWords: [String] = []
+    var accumulated = ""
     var segCount = 0
     let start = Date()
 
@@ -34,23 +34,21 @@ func runSenseVoice(wav: WavFile, modelDir: String, hotwords: [String]) -> Engine
     while i < samples.count {
         let end = min(i + windowSize, samples.count)
         let chunk = Array(samples[i..<end])
-        let result = recognizer.decode(samples: chunk, sampleRate: 16000)
-        let words = result.text.split(separator: " ").map(String.init)
+        let segText = recognizer.decode(samples: chunk, sampleRate: 16000).text
 
-        if i == 0 {
-            allWords.append(contentsOf: words)
+        if accumulated.isEmpty {
+            accumulated = segText
         } else {
-            // 词级去重：丢弃与前段末尾重叠的词
-            let overlapWords = overlapSize / 160  // 粗估重叠区词数（100ms/词）
-            let skip = min(overlapWords, words.count)
-            allWords.append(contentsOf: words.dropFirst(skip))
+            // 字符级前后缀去重：中文按字、英文按字母，天然兼容（F1 修复）
+            let deduped = mergeOverlap(accumulated, segText)
+            accumulated += deduped
         }
         segCount += 1
         i += windowSize - overlapSize
     }
 
     let elapsed = Date().timeIntervalSince(start)
-    let text = allWords.joined(separator: " ")
+    let text = accumulated
 
     return EngineReport(
         engine: "sensevoice",
