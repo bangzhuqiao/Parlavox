@@ -19,6 +19,9 @@ final class SettingsManager: ObservableObject {
     @Published var panelOpacity: Double {
         didSet { UserDefaults.standard.set(panelOpacity, forKey: SettingsKey.panelOpacity.rawValue) }
     }
+    @Published var subtitleDemoMode: Bool {
+        didSet { UserDefaults.standard.set(subtitleDemoMode, forKey: SettingsKey.subtitleDemoMode.rawValue) }
+    }
     @Published var confidenceFilter: Double {
         didSet { UserDefaults.standard.set(confidenceFilter, forKey: SettingsKey.confidenceFilter.rawValue) }
     }
@@ -33,6 +36,7 @@ final class SettingsManager: ObservableObject {
         panelOpacity = UserDefaults.standard.double(forKey: SettingsKey.panelOpacity.rawValue).nonZeroOrDefault(0.78)
         confidenceFilter = UserDefaults.standard.double(forKey: SettingsKey.confidenceFilter.rawValue).nonZeroOrDefault(0.65)
         dataMode = UserDefaults.standard.string(forKey: SettingsKey.dataMode.rawValue) ?? "strict_offline"
+        subtitleDemoMode = UserDefaults.standard.bool(forKey: SettingsKey.subtitleDemoMode.rawValue)
     }
 }
 

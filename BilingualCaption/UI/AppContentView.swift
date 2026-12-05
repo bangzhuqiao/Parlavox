@@ -50,6 +50,14 @@ struct AppContentView: View {
                         Label("悬浮字幕", systemImage: "rectangle.on.rectangle")
                     }
                     .toggleStyle(.button)
+                    Toggle(isOn: Binding(
+                        get: { SettingsManager.shared.subtitleDemoMode },
+                        set: { SettingsManager.shared.subtitleDemoMode = $0 }
+                    )) {
+                        Label("演示", systemImage: "play.rectangle")
+                    }
+                    .toggleStyle(.button)
+                    .help("演示模式 ⌘⇧D：悬浮字幕只显示大字译文，投屏给对方看")
                 }
             }
         }

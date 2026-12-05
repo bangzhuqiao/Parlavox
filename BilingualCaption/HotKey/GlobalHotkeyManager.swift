@@ -10,11 +10,13 @@ final class GlobalHotkeyManager {
     private var hotKeyRef1: EventHotKeyRef?
     private var hotKeyRef2: EventHotKeyRef?
     private var hotKeyRef3: EventHotKeyRef?
+    private var hotKeyRef4: EventHotKeyRef?
     private var eventHandlerRef: EventHandlerRef?
 
     var onDictate: (() -> Void)?
     var onDictateTranslate: (() -> Void)?
     var onMark: (() -> Void)?
+    var onDemoMode: (() -> Void)?
 
     private init() {}
 
@@ -30,6 +32,10 @@ final class GlobalHotkeyManager {
         var id3 = EventHotKeyID(signature: 0x504B5931, id: 3)
         RegisterEventHotKey(UInt32(kVK_ANSI_M), UInt32(cmdKey | shiftKey),
                             id3, GetApplicationEventTarget(), 0, &hotKeyRef3)
+
+        var id4 = EventHotKeyID(signature: 0x504B5931, id: 4)
+        RegisterEventHotKey(UInt32(kVK_ANSI_D), UInt32(cmdKey | shiftKey),
+                            id4, GetApplicationEventTarget(), 0, &hotKeyRef4)
 
         var eventType = EventTypeSpec(eventClass: OSType(kEventClassKeyboard),
                                       eventKind: UInt32(kEventHotKeyPressed))
@@ -55,6 +61,7 @@ final class GlobalHotkeyManager {
                     case 1: mgr.onDictate?()
                     case 2: mgr.onDictateTranslate?()
                     case 3: mgr.onMark?()
+                    case 4: mgr.onDemoMode?()
                     default: break
                     }
                 }
@@ -67,7 +74,8 @@ final class GlobalHotkeyManager {
         if let r = hotKeyRef1 { UnregisterEventHotKey(r) }
         if let r = hotKeyRef2 { UnregisterEventHotKey(r) }
         if let r = hotKeyRef3 { UnregisterEventHotKey(r) }
+        if let r = hotKeyRef4 { UnregisterEventHotKey(r) }
         if let h = eventHandlerRef { RemoveEventHandler(h) }
-        hotKeyRef1 = nil; hotKeyRef2 = nil; hotKeyRef3 = nil; eventHandlerRef = nil
+        hotKeyRef1 = nil; hotKeyRef2 = nil; hotKeyRef3 = nil; hotKeyRef4 = nil; eventHandlerRef = nil
     }
 }

@@ -10,7 +10,12 @@ final class FloatingSubtitlePanel: NSPanel {
     private var hostingView: NSHostingView<FloatingSubtitleView>?
     private var moveObserver: NSObjectProtocol?
 
-    private static let frameKey = "floatingPanelFrame"
+    private static let frameKey     = "floatingPanelFrame"
+    private static let demoFrameKey = "floatingPanelDemoFrame"
+
+    private var activeFrameKey: String {
+        SettingsManager.shared.subtitleDemoMode ? Self.demoFrameKey : Self.frameKey
+    }
 
     private init() {
         super.init(
@@ -39,7 +44,7 @@ final class FloatingSubtitlePanel: NSPanel {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            UserDefaults.standard.set(NSStringFromRect(self.frame), forKey: FloatingSubtitlePanel.frameKey)
+            UserDefaults.standard.set(NSStringFromRect(self.frame), forKey: self.activeFrameKey)
         }
         NotificationCenter.default.addObserver(
             forName: NSWindow.didResizeNotification,
@@ -47,7 +52,7 @@ final class FloatingSubtitlePanel: NSPanel {
             queue: .main
         ) { [weak self] _ in
             guard let self else { return }
-            UserDefaults.standard.set(NSStringFromRect(self.frame), forKey: FloatingSubtitlePanel.frameKey)
+            UserDefaults.standard.set(NSStringFromRect(self.frame), forKey: self.activeFrameKey)
         }
     }
 
@@ -75,12 +80,10 @@ final class FloatingSubtitlePanel: NSPanel {
     }
 
     func show() {
-        // 每次 show 刷新透明度
-        backgroundColor = NSColor.black.withAlphaComponent(SettingsManager.shared.panelOpacity)
+        applyDemoAppearance()  // 刷新背景色 + 恢复当前模式 frame
 
         if !isVisible {
-            // 恢复上次位置，否则居中
-            if let saved = UserDefaults.standard.string(forKey: FloatingSubtitlePanel.frameKey) {
+            if let saved = UserDefaults.standard.string(forKey: activeFrameKey) {
                 let rect = NSRectFromString(saved)
                 if rect.width > 0, NSScreen.screens.contains(where: { $0.frame.intersects(rect) }) {
                     setFrame(rect, display: true)
@@ -98,6 +101,27 @@ final class FloatingSubtitlePanel: NSPanel {
     }
 
     func hide() { orderOut(nil) }
+
+    /// 演示/标准模式外观：背景色 + 各模式独立 frame 记忆。面板隐藏时只更新背景色。
+    func applyDemoAppearance() {
+        let demo = SettingsManager.shared.subtitleDemoMode
+        backgroundColor = NSColor.black.withAlphaComponent(demo ? 0.95 : SettingsManager.shared.panelOpacity)
+        guard isVisible else { return }
+        if let saved = UserDefaults.standard.string(forKey: activeFrameKey) {
+            let rect = NSRectFromString(saved)
+            if rect.width > 0, NSScreen.screens.contains(where: { $0.frame.intersects(rect) }) {
+                setFrame(rect, display: true, animate: true)
+                return
+            }
+        }
+        if demo {
+            guard let screen = NSScreen.main else { return }
+            var f = frame
+            f.size.width  = min(f.width  * 1.5, screen.visibleFrame.width  * 0.8)
+            f.size.height = min(f.height * 2.0, screen.visibleFrame.height * 0.5)
+            setFrame(f, display: true, animate: true)
+        }
+    }
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }

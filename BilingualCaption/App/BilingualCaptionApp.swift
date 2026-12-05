@@ -37,6 +37,9 @@ struct BilingualCaptionApp: App {
                             GlobalHotkeyManager.shared.onMark = { [weak asrManager] in
                                 Task { @MainActor in asrManager?.addMarkAtCurrentPosition() }
                             }
+                            GlobalHotkeyManager.shared.onDemoMode = {
+                                Task { @MainActor in SettingsManager.shared.subtitleDemoMode.toggle() }
+                            }
                             // 不再要求 Accessibility 权限——仅需麦克风和语音识别，不需要监控其他 App
                             // MeetingDetector（Zoom/Teams 自动录制）默认关闭，用户可在设置页手动开启
                             Task { await StartupDiagnostics.shared.runAll() }

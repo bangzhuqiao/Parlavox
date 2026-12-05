@@ -37,6 +37,7 @@ enum SettingsKey: String {
 
     // MARK: - UI / Panel
     case panelOpacity            = "panelOpacity"
+    case subtitleDemoMode        = "subtitleDemoMode"
     case dictationLocale         = "dictationLocale"
     case customDictionary        = "customDictionary"
 
