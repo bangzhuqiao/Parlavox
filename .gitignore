@@ -51,3 +51,7 @@ Package.resolved  # 保留此注释：可选择 track 以锁定依赖版本
 # ── 测试输出 ──
 /tmp/test_*.swift
 /tmp/test_*
+
+# ── Spike 对决 ──
+Spike/fixtures/          # 测试音频（用户自备，不入库）
+# 注：模型缓存在 ~/.cache/asr-spike/，gitignore 管不到仓库外路径，不在此列
