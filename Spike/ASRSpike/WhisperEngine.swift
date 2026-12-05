@@ -2,7 +2,8 @@
 import Foundation
 import WhisperKit
 
-func runWhisper(wav: WavFile, modelName: String, hotwords: [String]) async -> EngineReport {
+/// language: "en" / "zh" / "" (auto-detect)
+func runWhisper(wav: WavFile, modelName: String, hotwords: [String], language: String = "en") async -> EngineReport {
     // WhisperKit 默认缓存路径
     let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("huggingface/models/argmaxinc/whisperkit-coreml")
@@ -25,12 +26,26 @@ func runWhisper(wav: WavFile, modelName: String, hotwords: [String]) async -> En
     var segCount = 0
 
     do {
-        // primer（照主链路 buildWhisperPrimer 逻辑，英文场景）
-        var options = DecodingOptions()
+        // P0-A.4：按语言场景显式配置，禁止用英文 primer 处理中文/混说
+        // 英文 primer 会把中文音频转写为英文翻译（Anthropic→Ansible 热词幻觉教训）
+        let lang: String? = language.isEmpty ? nil : language
+        var options = DecodingOptions(
+            task: .transcribe,
+            language: lang,
+            detectLanguage: lang == nil
+        )
         if !hotwords.isEmpty {
-            var primer = "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?"
-            primer += " Today's topics include: " + hotwords.prefix(24).joined(separator: ", ") + "."
-            options.promptTokens = try pipe.tokenizer?.encode(text: primer)
+            if language == "en" {
+                // 英文场景：注入英文引子 + 热词偏置（热词幻觉风险已知，见 P0-A.4 注释）
+                var primer = "Good morning, everyone. Welcome to today's meeting! Let's get started, shall we?"
+                primer += " Today's topics include: " + hotwords.prefix(24).joined(separator: ", ") + "."
+                options.promptTokens = try pipe.tokenizer?.encode(text: primer)
+            } else {
+                // 中文/混说：用中文引子，不用英文开场白（防翻译）
+                let words = hotwords.prefix(24).joined(separator: "，")
+                let primer = "以下是一段会议录音，内容涉及：\(words)。"
+                options.promptTokens = try pipe.tokenizer?.encode(text: primer)
+            }
         }
 
         let results = try await pipe.transcribe(audioArray: wav.samples, decodeOptions: options)

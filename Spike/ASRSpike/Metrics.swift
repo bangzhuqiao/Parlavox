@@ -4,14 +4,21 @@ import Foundation
 
 /// 字符级前后缀重叠去重：找 a 的最长后缀与 b 的最长前缀的公共部分，
 /// 返回去掉该重叠前缀后的 b（中文按字、英文按字母，天然兼容）。
+/// 标点容错（P0-A.3）：匹配前剥离 a 尾部标点/空白，定位后输出保留 a 原文。
 /// maxLookback：最多向前看的字符数（防止超长段误匹配）
 func mergeOverlap(_ a: String, _ b: String, maxLookback: Int = 100) -> String {
-    let aChars = Array(a), bChars = Array(b)
-    let lookback = min(maxLookback, aChars.count, bChars.count)
+    let bChars = Array(b)
+    // 标点容错：剥离 a 尾部标点和空白，仅用于匹配定位，不改变输出
+    let punctSet = CharacterSet.punctuationCharacters.union(.whitespaces)
+    var aForMatch = Array(a)
+    while let last = aForMatch.last, last.unicodeScalars.allSatisfy({ punctSet.contains($0) }) {
+        aForMatch.removeLast()
+    }
+    let lookback = min(maxLookback, aForMatch.count, bChars.count)
     guard lookback > 0 else { return b }
     var bestLen = 0
     for len in 1...lookback {
-        if aChars[(aChars.count - len)...] == bChars[..<len] {
+        if aForMatch[(aForMatch.count - len)...] == bChars[..<len] {
             bestLen = len
         }
     }

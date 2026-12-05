@@ -1,15 +1,21 @@
 import Testing
+import Foundation
 @testable import ASRSpike
 
 // MARK: - mergeOverlap mirror
 
 private func mergeOverlap(_ a: String, _ b: String, maxLookback: Int = 100) -> String {
-    let aChars = Array(a), bChars = Array(b)
-    let lookback = min(maxLookback, aChars.count, bChars.count)
+    let bChars = Array(b)
+    let punctSet = CharacterSet.punctuationCharacters.union(.whitespaces)
+    var aForMatch = Array(a)
+    while let last = aForMatch.last, last.unicodeScalars.allSatisfy({ punctSet.contains($0) }) {
+        aForMatch.removeLast()
+    }
+    let lookback = min(maxLookback, aForMatch.count, bChars.count)
     guard lookback > 0 else { return b }
     var bestLen = 0
     for len in 1...lookback {
-        if aChars[(aChars.count - len)...] == bChars[..<len] { bestLen = len }
+        if aForMatch[(aForMatch.count - len)...] == bChars[..<len] { bestLen = len }
     }
     return String(bChars.dropFirst(bestLen))
 }
@@ -40,6 +46,28 @@ struct MergeOverlapTests {
         let a = "hello world"
         let b = "world today"
         #expect(mergeOverlap(a, b) == " today")
+    }
+
+    // MARK: P0-A.3 标点容错
+
+    @Test("尾标点重复句：去掉 a 尾部句号后匹配成功")
+    func trailingPunctuationTolerance() {
+        // A 以句号结尾，B 以相同内容开头——不剥标点会错过匹配
+        let a = "你会发现PPT不是一个。"
+        let b = "PPT不是一个动作，它其实是"
+        let result = mergeOverlap(a, b)
+        // 匹配"PPT不是一个"（6字），b 剥掉前 6 字后 = "动作，它其实是"
+        #expect(result == "动作，它其实是")
+        // 组合后 "PPT不是一个" 只出现一次
+        #expect((a + result).components(separatedBy: "PPT不是一个").count == 2)
+    }
+
+    @Test("防误合：仅尾部标点相似、无真实重叠 → b 完整保留")
+    func noFalsePositive() {
+        let a = "今天会议开始。"
+        let b = "下周继续讨论。"
+        // 两句无重叠，b 应原样返回
+        #expect(mergeOverlap(a, b) == "下周继续讨论。")
     }
 }
 

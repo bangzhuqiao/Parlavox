@@ -38,6 +38,7 @@ while !args.isEmpty {
         选项：
           --model-dir     模型目录（sensevoice/zipformer 必填）
           --hotwords      热词文件路径（每行一词，# 注释）
+          --language      whisper 场景语言：en（默认）/ zh / ""（自动）
           --json          输出结构化 JSON（含全文 + 指标）
           --sample-windows 生成 3 个随机 60s 窗口时间戳，供人工 CER
 
@@ -109,7 +110,15 @@ case "zipformer":
     report = runZipformer(wav: wav, modelDir: modelDir, hotwordsFile: hwFile)
 
 case "whisper-small":
-    report = await runWhisper(wav: wav, modelName: "openai_whisper-small", hotwords: hotwords)
+    // language 通过 --language en/zh/"" 传入（默认 "en"，英文场景守擂；中文/混说需显式 --language zh）
+    let allArgs = CommandLine.arguments
+    let whisperLang: String = {
+        if let i = allArgs.firstIndex(of: "--language"), i + 1 < allArgs.count {
+            return allArgs[i + 1]
+        }
+        return "en"
+    }()
+    report = await runWhisper(wav: wav, modelName: "openai_whisper-small", hotwords: hotwords, language: whisperLang)
 
 default:
     fputs("Error: unknown engine '\(engine)'. Use whisper-small|sensevoice|zipformer\n", stderr)
