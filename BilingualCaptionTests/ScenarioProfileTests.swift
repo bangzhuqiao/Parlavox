@@ -2,7 +2,58 @@
 // Copyright (C) 2026 Winson Qiao
 
 import Testing
+import Foundation
 @testable import BilingualCaption
+
+// MARK: - resolveTranslationDirection 纯函数（R1）
+
+@Suite("resolveTranslationDirection")
+struct TranslationDirectionTests {
+
+    @Test("zh2en + 低 CJK 占比（英文术语夹中文）→ 固定 zh→en，不被动态逻辑抢走")
+    func zh2enLowCJK() {
+        // "我们用 OpenShift 部署 CI/CD pipeline" CJK<25% → 若无固定 zh2en 会误判为 en→zh
+        let text = "我们用 OpenShift 部署 CI/CD pipeline"
+        #expect(resolveTranslationDirection(preset: .zhToEn, text: text, detectedLang: nil) == "zh→en")
+    }
+
+    @Test("zh2en + 纯中文 → 固定 zh→en")
+    func zh2enPureChinese() {
+        #expect(resolveTranslationDirection(preset: .zhToEn, text: "今天会议讨论季度计划", detectedLang: nil) == "zh→en")
+    }
+
+    @Test("perSegment + 高 CJK → zh→en")
+    func perSegmentHighCJK() {
+        #expect(resolveTranslationDirection(preset: .perSegment, text: "今天开会讨论产品计划", detectedLang: nil) == "zh→en")
+    }
+
+    @Test("perSegment + 纯英文 → en→zh")
+    func perSegmentEnglish() {
+        #expect(resolveTranslationDirection(preset: .perSegment, text: "Today we discuss the roadmap", detectedLang: nil) == "en→zh")
+    }
+}
+
+// MARK: - scenarioPresetId 持久化（R2）
+
+@Suite("scenarioPresetId 持久化")
+struct PresetPersistenceTests {
+
+    @Test("缺省值→zh（无 UserDefaults 记录时）")
+    func defaultIsZh() {
+        UserDefaults.standard.removeObject(forKey: SettingsKey.scenarioPresetId.rawValue)
+        let restored = ScenarioProfile.preset(id: UserDefaults.standard.string(forKey: SettingsKey.scenarioPresetId.rawValue) ?? "zh")
+        #expect(restored.id == "zh")
+    }
+
+    @Test("写入 zh2en 后模拟重读→zh2en")
+    func persistAndRestore() {
+        UserDefaults.standard.set("zh2en", forKey: SettingsKey.scenarioPresetId.rawValue)
+        let restored = ScenarioProfile.preset(id: UserDefaults.standard.string(forKey: SettingsKey.scenarioPresetId.rawValue) ?? "zh")
+        #expect(restored.id == "zh2en")
+        // 清理
+        UserDefaults.standard.removeObject(forKey: SettingsKey.scenarioPresetId.rawValue)
+    }
+}
 
 @Suite("ScenarioProfile")
 struct ScenarioProfileTests {

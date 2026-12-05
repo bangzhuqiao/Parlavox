@@ -38,6 +38,12 @@ final class ASREngineManager: ObservableObject {
     @Published var noteSavedToast: String?
     @Published var debugLog: [String] = []
 
+    // MARK: - 实际引擎指示器（R2b）
+
+    /// 本次录音真实使用的 final 引擎，空串 = 未录音。
+    /// 显示「实际」而非预设——SV 启动失败回落 WhisperKit 时此处即为 WhisperKit（红线：真态）。
+    @Published private(set) var actualFinalEngine: String = ""
+
     // MARK: - Internal State
 
     private var isRecording = false
@@ -177,11 +183,12 @@ final class ASREngineManager: ObservableObject {
         do {
             try await sv.start()
             senseVoiceEngine = sv
+            actualFinalEngine = "SenseVoice-Small"   // R2b: 真实引擎置真
         } catch {
             // R6: 文件字节对但内容损坏/内存不足/recognizer 构造失败时降级 WhisperKit
-            // 不能静默失败——否则整场会议没有任何 final 引擎
             log("SenseVoice 启动失败，降级 WhisperKit[\(currentPreset.whisperLanguage)]: \(error.localizedDescription)")
             ensureWhisperLoaded()
+            // actualFinalEngine 由 ensureWhisperLoaded() 完成后在回调链中置真
         }
     }
 
@@ -371,6 +378,7 @@ final class ASREngineManager: ObservableObject {
         for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
 
         isRecording = false
+        actualFinalEngine = ""   // 非录音中清空指示器
         whisperActive = false
         partialEngine = nil
         sfEngine = nil
@@ -486,6 +494,7 @@ final class ASREngineManager: ObservableObject {
             self.whisperRetryCount = 0
             // 状态栏真态：显示实际加载成功的模型 id，不是配置想要的名字
             self.loadedModelName = wk.actuallyLoadedModelId ?? wk.modelName
+            self.actualFinalEngine = "WhisperKit(\(self.loadedModelName ?? wk.modelName))"  // R2b: 真实引擎
             self.pendingModelId = nil
             ASREngineManager.isWhisperActive = true
             self.log("WhisperKit ✅ 加载完成: \(self.loadedModelName ?? wk.modelName)")

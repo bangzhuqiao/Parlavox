@@ -20,6 +20,11 @@ struct MenuBarView: View {
                     if captureManager.isRecording {
                         Text(captureManager.recordingDuration.durationString)
                             .font(.caption2).foregroundColor(.red)
+                        // R2b: 实际引擎真态显示（SV 启动失败回落 WhisperKit 时这里即为 WhisperKit）
+                        if !asrManager.actualFinalEngine.isEmpty {
+                            Text(asrManager.actualFinalEngine)
+                                .font(.caption2).foregroundColor(.secondary)
+                        }
                     }
                 }
                 Spacer()

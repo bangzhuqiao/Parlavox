@@ -3,6 +3,25 @@
 
 import Foundation
 
+// MARK: - 翻译方向纯函数（R1 mirror 测试覆盖）
+
+/// 按预设方向分发：zh2en 固定 zh→en；perSegment 按段 CJK 比例动态判向。
+/// 输入：preset=translationDirection，text=原文，detectedLang=引擎返回语言码。
+func resolveTranslationDirection(preset: TranslationDirection, text: String, detectedLang: String?) -> String {
+    if case .zhToEn = preset { return "zh→en" }   // 固定方向，跳过 CJK 检测
+    // .perSegment：CJK>25%→zh→en，否则→en→zh（旧 bilingual/english 实际行为，C2 实证）
+    let lang = detectedLang ?? ""
+    let isSFLocale = lang == "zh-CN" || lang == "zh_CN" || lang == "en-US"
+    if !isSFLocale && (lang.hasPrefix("zh") || lang.hasPrefix("cmn")) {
+        return "zh→en"
+    } else if !isSFLocale && !lang.isEmpty {
+        return "en→zh"
+    } else {
+        let cjk = text.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
+        return (Double(cjk) / Double(max(text.count, 1)) > 0.25) ? "zh→en" : "en→zh"
+    }
+}
+
 /// 翻译协调器：封装翻译方向判断、cleanup 与翻译的并发 dispatch。
 /// @MainActor——读写 segments 与 ASREngineManager 在同一 actor 上。
 @MainActor
@@ -150,18 +169,6 @@ final class TranslationCoordinator {
     /// 翻译方向：WhisperKit 返回 ISO 语言码时直接使用，
     /// SF 引擎返回 locale identifier（非实际语言）时退化为 CJK 比例兜底。
     func translationDirection(text: String, detectedLang: String?) -> String {
-        // R1: zh2en 预设固定 zh→en（枚举值真正被消费的地方）
-        if case .zhToEn = presetDirection { return "zh→en" }
-        // .perSegment：按段 CJK 比例动态判向（旧 bilingual/english 实际行为，C2 实证）
-        let lang = detectedLang ?? ""
-        let isSFLocale = lang == "zh-CN" || lang == "zh_CN" || lang == "en-US"
-        if !isSFLocale && (lang.hasPrefix("zh") || lang.hasPrefix("cmn")) {
-            return "zh→en"
-        } else if !isSFLocale && !lang.isEmpty {
-            return "en→zh"
-        } else {
-            let cjk = text.unicodeScalars.filter { $0.value >= 0x4E00 && $0.value <= 0x9FFF }.count
-            return (Double(cjk) / Double(max(text.count, 1)) > 0.25) ? "zh→en" : "en→zh"
-        }
+        resolveTranslationDirection(preset: presetDirection, text: text, detectedLang: detectedLang)
     }
 }
