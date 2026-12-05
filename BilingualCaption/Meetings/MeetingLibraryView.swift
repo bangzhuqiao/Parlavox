@@ -923,6 +923,7 @@ struct CustomerInsightView: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject private var customerLibrary = CustomerLibrary.shared  // C2：insights 变化即时刷新
     @ObservedObject private var generator = SummaryGenerator.shared
+    @ObservedObject private var settings = InsightSettings.shared
     @EnvironmentObject private var asrManager: ASREngineManager
     @StateObject private var viewState = CustomerInsightViewState()
 
@@ -936,7 +937,8 @@ struct CustomerInsightView: View {
     private var mostRecentDate: Date? { customerMeetings.map(\.date).max() }
 
     private var currentSignature: String {
-        customerInsightSignature(meetings: customerMeetings, summariesByMeeting: viewState.summariesByMeeting)
+        let base = customerInsightSignature(meetings: customerMeetings, summariesByMeeting: viewState.summariesByMeeting)
+        return insightFullSignature(base: base, templateBody: settings.activeTemplate.body)
     }
     private var cachedInsight: CustomerInsight? { customerLibrary.insights[customer.id] }
     private var signatureStale: Bool {
@@ -974,6 +976,12 @@ struct CustomerInsightView: View {
                     HStack {
                         Text("客户洞察").font(.headline)
                         Spacer()
+                        Picker("", selection: $settings.activeTemplateId) {
+                            ForEach(settings.templates) { tpl in
+                                Text(tpl.name).tag(tpl.id.uuidString)
+                            }
+                        }
+                        .frame(width: 120).labelsHidden()
                         refreshButton
                     }
 

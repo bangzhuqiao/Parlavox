@@ -15,6 +15,7 @@ final class SettingsNavState: ObservableObject {
 enum SettingsSectionItem: String, CaseIterable, Hashable {
     case recognition = "语音识别"
     case translation = "翻译"
+    case insight     = "客户洞察"
     case vad = "语音活动检测"
     case privacy = "隐私与数据"
     case shortcuts = "快捷键"
@@ -27,6 +28,7 @@ enum SettingsSectionItem: String, CaseIterable, Hashable {
         switch self {
         case .recognition: return "waveform.and.mic"
         case .translation: return "globe"
+        case .insight:     return "person.text.rectangle"
         case .vad: return "waveform"
         case .privacy: return "lock.shield"
         case .shortcuts: return "keyboard"
@@ -55,6 +57,7 @@ struct SettingsView: View {
                 switch navState.selected {
                 case .recognition: RecognitionSettingsView()
                 case .translation: TranslationSettingsView()
+                case .insight:     InsightSettingsView()
                 case .vad: VADSettingsView()
                 case .privacy: PrivacySettingsView()
                 case .shortcuts: ShortcutsSettingsView()
@@ -737,6 +740,130 @@ struct AboutSettingsView: View {
         }
         .frame(maxWidth: .infinity)
         .navigationTitle("关于")
+    }
+}
+
+// MARK: - Customer Insight Settings
+
+final class InsightSettingsViewState: ObservableObject {
+    @Published var editingTemplateId: String = ""
+    @Published var showRenamePopover = false
+    @Published var renameText = ""
+}
+
+struct InsightSettingsView: View {
+    @ObservedObject private var settings = InsightSettings.shared
+    @ObservedObject private var ollama = OllamaSettingsManager.shared
+    @StateObject private var viewState = InsightSettingsViewState()
+
+    private var editingTemplate: InsightTemplate {
+        settings.templates.first { $0.id.uuidString == viewState.editingTemplateId }
+            ?? settings.activeTemplate
+    }
+    private var isFactory: Bool { editingTemplate.id == InsightTemplate.factoryId }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                // 提示词模板库
+                AppSettingsSection(title: "提示词模板",
+                    description: "生成客户洞察用的聚合指令。{客户} 会被替换为客户名，{输入} 会被替换为会议总结输入（不含则自动追加）。可建多套预设，在客户页生成时下拉切换。") {
+                    VStack(alignment: .leading, spacing: 8) {
+                        HStack {
+                            Picker("编辑模板", selection: $viewState.editingTemplateId) {
+                                ForEach(settings.templates) { tpl in
+                                    Text(tpl.name).tag(tpl.id.uuidString)
+                                }
+                            }
+                            .frame(width: 160)
+                            Button("新建") {
+                                let tpl = settings.addTemplate(name: "新模板")
+                                viewState.editingTemplateId = tpl.id.uuidString
+                            }
+                            Button("重命名") {
+                                viewState.renameText = editingTemplate.name
+                                viewState.showRenamePopover = true
+                            }
+                            .popover(isPresented: $viewState.showRenamePopover) {
+                                HStack(spacing: 8) {
+                                    TextField("模板名称", text: $viewState.renameText)
+                                        .frame(width: 150).textFieldStyle(.roundedBorder)
+                                        .onSubmit {
+                                            settings.renameTemplate(editingTemplate, to: viewState.renameText)
+                                            viewState.showRenamePopover = false
+                                        }
+                                    Button("确定") {
+                                        settings.renameTemplate(editingTemplate, to: viewState.renameText)
+                                        viewState.showRenamePopover = false
+                                    }
+                                }.padding(12)
+                            }
+                            Button("删除", role: .destructive) {
+                                settings.deleteTemplate(editingTemplate)
+                                viewState.editingTemplateId = settings.activeTemplate.id.uuidString
+                            }
+                            .disabled(settings.templates.count <= 1)
+                            if isFactory {
+                                Button("恢复出厂内容") {
+                                    settings.updateTemplateBody(editingTemplate, body: InsightTemplate.factoryBody)
+                                }
+                                .foregroundColor(.secondary).font(.caption)
+                            }
+                        }
+                        TextEditor(text: Binding(
+                            get: { editingTemplate.body },
+                            set: { settings.updateTemplateBody(editingTemplate, body: $0) }
+                        ))
+                        .font(.body).scrollContentBackground(.hidden)
+                        .frame(minHeight: 100)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
+                    }
+                }
+
+                // 输入预算
+                AppSettingsSection(title: "输入预算",
+                    description: "历次总结按时间倒序装入，超预算从最旧会议开始丢弃（保最新）。") {
+                    HStack {
+                        Text("单场上限").frame(width: 80, alignment: .trailing)
+                        Stepper("\(settings.perMeetingCap) 字", value: $settings.perMeetingCap,
+                                in: 1000...6000, step: 500)
+                    }
+                    HStack {
+                        Text("总计上限").frame(width: 80, alignment: .trailing)
+                        Stepper("\(settings.maxChars) 字", value: $settings.maxChars,
+                                in: 4000...24000, step: 1000)
+                    }
+                }
+
+                // 生成参数
+                AppSettingsSection(title: "生成参数",
+                    description: "修改参数后到客户页点「刷新」生效；切换模板会自动提示"建议刷新"。") {
+                    HStack {
+                        Text("输出长度").frame(width: 80, alignment: .trailing)
+                        Stepper("\(settings.numPredict) token", value: $settings.numPredict,
+                                in: 400...4000, step: 200)
+                    }
+                    HStack {
+                        Text("专用模型").frame(width: 80, alignment: .trailing)
+                        Picker("", selection: $settings.modelOverride) {
+                            Text("跟随全局翻译模型").tag("")
+                            ForEach(ollama.availableModels) { m in
+                                Text(m.name).tag(m.name)
+                            }
+                        }
+                        .frame(width: 200).labelsHidden()
+                    }
+                }
+            }
+            .padding(20)
+        }
+        .navigationTitle("客户洞察")
+        .onAppear {
+            if viewState.editingTemplateId.isEmpty {
+                viewState.editingTemplateId = settings.activeTemplate.id.uuidString
+            }
+        }
     }
 }
 

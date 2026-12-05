@@ -12,6 +12,23 @@ private func stableHash(_ s: String) -> UInt64 {
     return h
 }
 
+private let factoryBody = "以下是客户【{客户}】历次会议总结，请聚合输出。\n\n---\n\n{输入}"
+
+private func renderInsightPrompt(templateBody: String, customerName: String, input: String) -> String {
+    let body = templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? factoryBody : templateBody
+    var result = body.replacingOccurrences(of: "{客户}", with: customerName)
+    if result.contains("{输入}") {
+        result = result.replacingOccurrences(of: "{输入}", with: input)
+    } else {
+        result += "\n\n---\n\n\(input)"
+    }
+    return result
+}
+
+private func insightFullSignature(base: String, templateBody: String) -> String {
+    base + "|tpl:" + String(stableHash(templateBody))
+}
+
 private struct TMeeting {
     let id: UUID
     var date: Date
@@ -171,5 +188,60 @@ struct BuildCustomerInsightInputTests {
                                                perMeetingCap: 100)!
         #expect(result.count < 5000)
         #expect(result.contains("截断"))
+    }
+}
+
+// MARK: - renderInsightPrompt
+
+@Suite("renderInsightPrompt")
+struct RenderInsightPromptTests {
+
+    @Test("占位符 {客户} 被替换")
+    func customerPlaceholder() {
+        let result = renderInsightPrompt(templateBody: "客户：{客户}", customerName: "Acme", input: "内容")
+        #expect(result.contains("Acme"))
+        #expect(!result.contains("{客户}"))
+    }
+
+    @Test("body 空白时回退出厂模板")
+    func emptyBodyFallback() {
+        let result = renderInsightPrompt(templateBody: "   ", customerName: "X", input: "数据")
+        #expect(result.contains("{输入}") == false)  // 出厂 body 含 {输入}，已被替换
+        #expect(result.contains("数据"))
+    }
+
+    @Test("含 {输入} 时输入恰好出现一次")
+    func inputAppearsExactlyOnce() {
+        // 出厂 body 含 {输入}，输入应替换占位符，不再末尾追加
+        let input = "UNIQUE_INPUT_MARKER"
+        let result = renderInsightPrompt(templateBody: factoryBody, customerName: "X", input: input)
+        let occurrences = result.components(separatedBy: input).count - 1
+        #expect(occurrences == 1)
+    }
+
+    @Test("不含 {输入} 时追加到末尾")
+    func inputAppendedWhenNoPlaceholder() {
+        let result = renderInsightPrompt(templateBody: "仅有 {客户} 占位符", customerName: "X", input: "追加内容")
+        #expect(result.hasSuffix("追加内容"))
+    }
+}
+
+// MARK: - insightFullSignature
+
+@Suite("insightFullSignature")
+struct InsightFullSignatureTests {
+
+    @Test("同 base 不同模板 → 不同签名")
+    func differentTemplatesDifferentSigs() {
+        let sig1 = insightFullSignature(base: "base", templateBody: "模板A")
+        let sig2 = insightFullSignature(base: "base", templateBody: "模板B")
+        #expect(sig1 != sig2)
+    }
+
+    @Test("相同输入 → 相同签名（幂等）")
+    func sameInputSameSig() {
+        let s1 = insightFullSignature(base: "base", templateBody: "模板A")
+        let s2 = insightFullSignature(base: "base", templateBody: "模板A")
+        #expect(s1 == s2)
     }
 }

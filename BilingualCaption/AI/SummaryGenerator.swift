@@ -106,6 +106,25 @@ func buildUnansweredInput(
 
 // MARK: - 客户洞察纯函数（mirror 测试覆盖）
 
+/// 提示词渲染：{客户} → customerName；{输入} → input（含则替换，否则末尾追加）。
+/// body 空白时回退出厂模板 body，避免空提示词发出请求。
+func renderInsightPrompt(templateBody: String, customerName: String, input: String) -> String {
+    let body = templateBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        ? InsightTemplate.factoryBody : templateBody
+    var result = body.replacingOccurrences(of: "{客户}", with: customerName)
+    if result.contains("{输入}") {
+        result = result.replacingOccurrences(of: "{输入}", with: input)
+    } else {
+        result += "\n\n---\n\n\(input)"
+    }
+    return result
+}
+
+/// 完整签名 = base 签名 + 模板内容哈希（切换模板即失配）。
+func insightFullSignature(base: String, templateBody: String) -> String {
+    base + "|tpl:" + String(stableHash(templateBody))
+}
+
 /// FNV-1a 64 位稳定哈希。禁止用内置 hash（进程间随机，B4 教训）。
 func stableHash(_ s: String) -> UInt64 {
     var h: UInt64 = 14695981039346656037
@@ -274,18 +293,15 @@ final class SummaryGenerator: ObservableObject {
         generatingCustomerId = customer.id
         errorMessages[customer.id] = nil
 
-        let prompt = """
-        以下是客户【\(customer.name)】历次会议的总结摘要。请跨会议聚合输出四节：
-        **历次关键诉求** / **未解决异议** / **我方承诺** / **下次跟进建议**。
-        只输出这四节，中文。
+        let settings = InsightSettings.shared
+        let tpl = settings.activeTemplate
+        let prompt = renderInsightPrompt(templateBody: tpl.body, customerName: customer.name, input: input)
 
-        ---
-
-        \(input)
-        """
-
-        if let content = await ollamaChat(prompt: prompt) {
-            let sig = customerInsightSignature(meetings: meetings, summariesByMeeting: summariesByMeeting)
+        if let content = await ollamaChat(prompt: prompt,
+                                          model: settings.effectiveModel,
+                                          numPredict: settings.numPredict) {
+            let baseSig = customerInsightSignature(meetings: meetings, summariesByMeeting: summariesByMeeting)
+            let sig = insightFullSignature(base: baseSig, templateBody: tpl.body)
             CustomerLibrary.shared.saveInsight(
                 CustomerInsight(signature: sig, content: content, generatedAt: Date()),
                 for: customer.id
@@ -298,16 +314,16 @@ final class SummaryGenerator: ObservableObject {
 
     // MARK: - 共用 Ollama 网络层
 
-    private func ollamaChat(prompt: String) async -> String? {
+    private func ollamaChat(prompt: String, model: String? = nil, numPredict: Int = 1200) async -> String? {
         let body: [String: Any] = [
-            "model": OllamaSettingsManager.shared.selectedModel,
+            "model": model ?? OllamaSettingsManager.shared.selectedModel,
             "stream": false,
             "think": false,
             "messages": [
                 ["role": "system", "content": "你是一个专业的会议记录助手，擅长从会议转写中提炼关键信息。请用中文回答。"],
                 ["role": "user",   "content": prompt]
             ],
-            "options": ["temperature": 0.3, "num_predict": 1200]
+            "options": ["temperature": 0.3, "num_predict": numPredict]
         ]
         guard let data = try? JSONSerialization.data(withJSONObject: body),
               let url  = URL(string: OllamaSettingsManager.shared.chatEndpoint) else { return nil }

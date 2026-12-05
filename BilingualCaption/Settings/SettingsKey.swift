@@ -46,6 +46,13 @@ enum SettingsKey: String {
     // MARK: - Download
     case hfMirrorURL             = "hfMirrorURL"
 
+    // MARK: - Customer Insight
+    case insightActiveTemplateId = "insightActiveTemplateId"
+    case insightPerMeetingCap    = "insightPerMeetingCap"
+    case insightMaxChars         = "insightMaxChars"
+    case insightNumPredict       = "insightNumPredict"
+    case insightModelOverride    = "insightModelOverride"
+
     // MARK: - Migration / Onboarding（一次性标记，永久保留）
     case meetingMigrationV1Done  = "meetingMigrationV1Done"
     case onboardingCompleted     = "onboardingCompleted"
