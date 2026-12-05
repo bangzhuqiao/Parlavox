@@ -104,6 +104,54 @@ func buildUnansweredInput(
     return result
 }
 
+// MARK: - 客户洞察纯函数（mirror 测试覆盖）
+
+/// FNV-1a 64 位稳定哈希。禁止用内置 hash（进程间随机，B4 教训）。
+func stableHash(_ s: String) -> UInt64 {
+    var h: UInt64 = 14695981039346656037
+    for b in s.utf8 { h ^= UInt64(b); h = h &* 1099511628211 }
+    return h
+}
+
+/// 输入签名：会议 id 升序 + 各会议总结内容哈希。内容变化即失配。
+func customerInsightSignature(meetings: [Meeting], summariesByMeeting: [UUID: [String: String]]) -> String {
+    meetings.map(\.id).sorted { $0.uuidString < $1.uuidString }.map { id in
+        let summaries = summariesByMeeting[id] ?? [:]
+        let content = summaries.sorted { $0.key < $1.key }.map { "\($0.key):\($0.value)" }.joined()
+        return "\(id.uuidString):\(stableHash(content))"
+    }.joined(separator: ",")
+}
+
+/// 聚合输入组装：按日期倒序，单场封顶 perMeetingCap 字，总计封顶 maxChars 丢最旧保最新。
+/// 全部会议均无总结 → nil。
+func buildCustomerInsightInput(
+    customerName: String,
+    meetings: [Meeting],
+    summariesByMeeting: [UUID: [String: String]],
+    perMeetingCap: Int = 3000,
+    maxChars: Int = 12000
+) -> String? {
+    let fmt = DateFormatter(); fmt.dateFormat = "yyyy-MM-dd"
+    let sorted = meetings.sorted { $0.date > $1.date }
+    var blocks: [String] = []
+    for m in sorted {
+        guard let summaries = summariesByMeeting[m.id], !summaries.isEmpty else { continue }
+        let body = summaries.sorted { $0.key < $1.key }.map { "【\($0.key)】\($0.value)" }.joined(separator: "\n")
+        var block = "## \(m.title)（\(fmt.string(from: m.date))）\n\(body)"
+        if block.count > perMeetingCap { block = String(block.prefix(perMeetingCap)) + "...[截断]" }
+        blocks.append(block)
+    }
+    guard !blocks.isEmpty else { return nil }
+    // 丢最旧（尾部）保最新
+    var result = blocks.joined(separator: "\n\n")
+    while result.count > maxChars && blocks.count > 1 {
+        blocks.removeLast()
+        result = blocks.joined(separator: "\n\n")
+    }
+    if result.count > maxChars { result = String(result.prefix(maxChars)) + "\n...[超预算截断]" }
+    return result
+}
+
 // MARK: - 总结生成器（单例）
 //
 // 原来是独立的「AI 总结」导航页：在 A 页面选会议、生成，结果存成另一篇笔记——
@@ -116,7 +164,8 @@ final class SummaryGenerator: ObservableObject {
     static let shared = SummaryGenerator()
 
     @Published var ollamaAvailable = false
-    @Published var generatingId: UUID? = nil        // 正在生成的会议 id
+    @Published var generatingId: UUID? = nil            // 正在生成的会议 id
+    @Published var generatingCustomerId: UUID? = nil    // 正在生成洞察的客户 id
     @Published var errorMessages: [UUID: String] = [:]
 
     func checkOllama() async {
@@ -191,6 +240,62 @@ final class SummaryGenerator: ObservableObject {
         \(input)
         """
 
+        generatingId = nil
+        MeetingLibrary.shared.saveSummary(meetingId: meeting.id, type: type.rawValue,
+                                          content: await ollamaChat(prompt: prompt) ?? "")
+    }
+
+    // MARK: - 客户洞察生成
+
+    /// C1：isRecording 由视图层传入（ASREngineManager 不是单例，不能在此直接访问）
+    func generateCustomerInsight(customer: Customer, isRecording: Bool) async {
+        guard ollamaAvailable else {
+            errorMessages[customer.id] = "Ollama 未运行，请先执行 ollama serve"; return
+        }
+        guard !isRecording else {
+            errorMessages[customer.id] = "录音进行中，结束后再生成"; return
+        }
+
+        let meetings = MeetingLibrary.shared.meetings.filter { $0.customerId == customer.id && !$0.isDeleted }
+        let summariesByMeeting = Dictionary(uniqueKeysWithValues: meetings.map {
+            ($0.id, MeetingLibrary.shared.loadSummaries(meetingId: $0.id))
+        })
+        guard let input = buildCustomerInsightInput(
+            customerName: customer.name,
+            meetings: meetings,
+            summariesByMeeting: summariesByMeeting
+        ) else {
+            errorMessages[customer.id] = "该客户还没有可聚合的会议总结"; return
+        }
+
+        generatingCustomerId = customer.id
+        errorMessages[customer.id] = nil
+
+        let prompt = """
+        以下是客户【\(customer.name)】历次会议的总结摘要。请跨会议聚合输出四节：
+        **历次关键诉求** / **未解决异议** / **我方承诺** / **下次跟进建议**。
+        只输出这四节，中文。
+
+        ---
+
+        \(input)
+        """
+
+        if let content = await ollamaChat(prompt: prompt) {
+            let sig = customerInsightSignature(meetings: meetings, summariesByMeeting: summariesByMeeting)
+            CustomerLibrary.shared.saveInsight(
+                CustomerInsight(signature: sig, content: content, generatedAt: Date()),
+                for: customer.id
+            )
+        } else {
+            errorMessages[customer.id] = "网络请求失败，请检查 Ollama 是否运行"
+        }
+        generatingCustomerId = nil
+    }
+
+    // MARK: - 共用 Ollama 网络层
+
+    private func ollamaChat(prompt: String) async -> String? {
         let body: [String: Any] = [
             "model": OllamaSettingsManager.shared.selectedModel,
             "stream": false,
@@ -201,13 +306,8 @@ final class SummaryGenerator: ObservableObject {
             ],
             "options": ["temperature": 0.3, "num_predict": 1200]
         ]
-
         guard let data = try? JSONSerialization.data(withJSONObject: body),
-              let url  = URL(string: OllamaSettingsManager.shared.chatEndpoint) else {
-            generatingId = nil
-            errorMessages[meeting.id] = "Ollama 配置错误"
-            return
-        }
+              let url  = URL(string: OllamaSettingsManager.shared.chatEndpoint) else { return nil }
 
         var req = URLRequest(url: url, timeoutInterval: 120)
         req.httpMethod = "POST"
@@ -217,35 +317,15 @@ final class SummaryGenerator: ObservableObject {
         req.httpBody = data
 
         guard let (resp, _) = try? await URLSession.shared.data(for: req),
-              let json = try? JSONSerialization.jsonObject(with: resp) as? [String: Any] else {
-            generatingId = nil
-            errorMessages[meeting.id] = "网络请求失败，请检查 Ollama 是否运行"
-            return
-        }
+              let json = try? JSONSerialization.jsonObject(with: resp) as? [String: Any] else { return nil }
+        guard (json["error"] as? String) == nil else { return nil }
+        guard var content = (json["message"] as? [String: Any])?["content"] as? String else { return nil }
 
-        if let err = json["error"] as? String {
-            generatingId = nil
-            errorMessages[meeting.id] = "Ollama 错误：\(err)"
-            return
-        }
-
-        guard var content = (json["message"] as? [String: Any])?["content"] as? String else {
-            generatingId = nil
-            errorMessages[meeting.id] = "响应格式错误（无 message.content）"
-            return
-        }
-
-        // 去掉思考标签
-        for (open, close) in [("<think>", "</think>"), ("[thinking]", "[/thinking]")] {
+        for (_, close) in [("<think>", "</think>"), ("[thinking]", "[/thinking]")] {
             if let e = content.range(of: close) {
                 content = String(content[e.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            } else if content.hasPrefix(open) {
-                content = ""
             }
         }
-
-        generatingId = nil
-        // 自动保存进本场会议的 bundle：总结是会议的视图，不是独立实体
-        MeetingLibrary.shared.saveSummary(meetingId: meeting.id, type: type.rawValue, content: content)
+        return content.isEmpty ? nil : content
     }
 }

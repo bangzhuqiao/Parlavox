@@ -3,6 +3,14 @@
 
 import Foundation
 
+// MARK: - 客户洞察
+
+struct CustomerInsight: Codable, Equatable {
+    var signature: String     // 生成时的输入签名
+    var content: String       // 洞察正文
+    var generatedAt: Date
+}
+
 // MARK: - 客户实体
 
 struct Customer: Identifiable, Codable, Equatable {
@@ -43,15 +51,19 @@ final class CustomerLibrary: ObservableObject {
     static let shared = CustomerLibrary()
 
     @Published var customers: [Customer] = []
+    @Published private(set) var insights: [UUID: CustomerInsight] = [:]
 
     private let fileURL: URL
+    private let insightsFileURL: URL
 
     private init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         let dir = appSupport.appendingPathComponent("BilingualCaption", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         fileURL = dir.appendingPathComponent("customers.json")
+        insightsFileURL = dir.appendingPathComponent("customerInsights.json")
         load()
+        loadInsights()
     }
 
     // MARK: - 读盘
@@ -64,6 +76,28 @@ final class CustomerLibrary: ObservableObject {
         } catch {
             NSLog("[CustomerLibrary] load failed: %@", error.localizedDescription)
             customers = []
+        }
+    }
+
+    // MARK: - 洞察读写
+
+    private func loadInsights() {
+        guard FileManager.default.fileExists(atPath: insightsFileURL.path) else { return }
+        do {
+            let data = try Data(contentsOf: insightsFileURL)
+            insights = try JSONDecoder().decode([UUID: CustomerInsight].self, from: data)
+        } catch {
+            NSLog("[CustomerLibrary] loadInsights failed: %@", error.localizedDescription)
+        }
+    }
+
+    func saveInsight(_ insight: CustomerInsight, for customerId: UUID) {
+        insights[customerId] = insight
+        do {
+            let data = try JSONEncoder().encode(insights)
+            try data.write(to: insightsFileURL, options: .atomic)
+        } catch {
+            NSLog("[CustomerLibrary] saveInsight failed: %@", error.localizedDescription)
         }
     }
 
@@ -100,6 +134,7 @@ final class CustomerLibrary: ObservableObject {
     func deleteCustomer(_ customer: Customer) {
         MeetingLibrary.shared.unbindCustomerEverywhere(customer.id)
         customers.removeAll { $0.id == customer.id }
+        insights.removeValue(forKey: customer.id)
         save()
     }
 }

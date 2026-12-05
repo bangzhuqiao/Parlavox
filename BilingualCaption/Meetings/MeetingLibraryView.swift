@@ -876,6 +876,7 @@ final class MeetingDetailState: ObservableObject {
 struct MeetingDetailPanel: View {
     @ObservedObject var library: MeetingLibrary
     @ObservedObject var state: MeetingLibraryViewState
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared  // C2：客户改名即时刷新
 
     var selectedMeeting: Meeting? {
         guard let id = state.selectedMeetingId else { return nil }
@@ -890,11 +891,14 @@ struct MeetingDetailPanel: View {
                     jumpTab: state.searchJumpTab,
                     jumpSegmentIndex: state.searchJumpSegmentIndex
                 ) {
-                    // C2: 消费后置 nil，保证同一会议重复点击可再次触发
                     state.searchJumpTab = nil
                     state.searchJumpSegmentIndex = nil
                 }
                 .id(meeting.id)
+            } else if let cid = state.selectedCustomerId,
+                      let customer = customerLibrary.customers.first(where: { $0.id == cid }) {
+                CustomerInsightView(customer: customer, library: library)
+                    .id(cid)
             } else {
                 VStack(spacing: 12) {
                     Image(systemName: "waveform.and.mic").font(.system(size: 48)).foregroundColor(.secondary)
@@ -905,6 +909,125 @@ struct MeetingDetailPanel: View {
             }
         }
         .background(Color(.textBackgroundColor))
+    }
+}
+
+// MARK: - 客户洞察页
+
+final class CustomerInsightViewState: ObservableObject {
+    @Published var summariesByMeeting: [UUID: [String: String]] = [:]
+}
+
+struct CustomerInsightView: View {
+    let customer: Customer
+    @ObservedObject var library: MeetingLibrary
+    @ObservedObject private var customerLibrary = CustomerLibrary.shared  // C2：insights 变化即时刷新
+    @ObservedObject private var generator = SummaryGenerator.shared
+    @EnvironmentObject private var asrManager: ASREngineManager
+    @StateObject private var viewState = CustomerInsightViewState()
+
+    private let amber = Color(red: 0.78, green: 0.52, blue: 0.12)
+    private let emerald = Color(red: 0.15, green: 0.50, blue: 0.38)
+
+    private var customerMeetings: [Meeting] {
+        library.meetings.filter { $0.customerId == customer.id && !$0.isDeleted }
+    }
+    private var totalMinutes: Int { customerMeetings.reduce(0) { $0 + $1.durationSeconds } / 60 }
+    private var mostRecentDate: Date? { customerMeetings.map(\.date).max() }
+
+    private var currentSignature: String {
+        customerInsightSignature(meetings: customerMeetings, summariesByMeeting: viewState.summariesByMeeting)
+    }
+    private var cachedInsight: CustomerInsight? { customerLibrary.insights[customer.id] }
+    private var signatureStale: Bool {
+        guard let c = cachedInsight else { return false }
+        return c.signature != currentSignature
+    }
+
+    private var isGenerating: Bool { generator.generatingCustomerId == customer.id }
+    private var isRecording: Bool { asrManager.currentMeetingId != nil }
+    private var canGenerate: Bool { generator.ollamaAvailable && !isRecording && !isGenerating }
+    private var hasSummaries: Bool { viewState.summariesByMeeting.values.contains { !$0.isEmpty } }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 20) {
+                // 页头
+                HStack(spacing: 12) {
+                    Image(systemName: "person.fill")
+                        .font(.title2).foregroundColor(emerald)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(customer.name).font(.title3).bold()
+                        let dateFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f }()
+                        Text("\(customerMeetings.count) 场会议 · 总时长 \(totalMinutes) 分钟" +
+                             (mostRecentDate.map { " · 最近 " + dateFmt.string(from: $0) } ?? ""))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    Spacer()
+                }
+                .padding(.bottom, 4)
+
+                Divider()
+
+                // 洞察卡
+                VStack(alignment: .leading, spacing: 12) {
+                    HStack {
+                        Text("客户洞察").font(.headline)
+                        Spacer()
+                        refreshButton
+                    }
+
+                    if isGenerating {
+                        HStack(spacing: 8) {
+                            ProgressView().scaleEffect(0.8)
+                            Text("正在聚合 \(customerMeetings.count) 场会议总结…")
+                                .font(.caption).foregroundColor(.secondary)
+                        }
+                    } else if let insight = cachedInsight {
+                        if signatureStale {
+                            Label("会议或总结已更新，建议刷新", systemImage: "exclamationmark.triangle.fill")
+                                .font(.caption).foregroundColor(amber)
+                        }
+                        Text(insight.content)
+                            .font(.body).textSelection(.enabled)
+                        let genFmt: DateFormatter = { let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd HH:mm"; return f }()
+                        Text("基于 \(customerMeetings.count) 场会议 · 生成于 \(genFmt.string(from: insight.generatedAt))")
+                            .font(.caption2).foregroundColor(.secondary)
+                    } else if !hasSummaries {
+                        Text("该客户还没有可聚合的会议总结。请先在各场会议中生成总结，再点「生成洞察」。")
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+
+                    if let err = generator.errorMessages[customer.id] {
+                        Text(err).font(.caption).foregroundColor(Color(red: 0.68, green: 0.14, blue: 0.26))
+                    }
+                }
+                .padding(16)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Color.secondary.opacity(0.06)))
+            }
+            .padding(20)
+        }
+        .onAppear { loadSummaries() }
+    }
+
+    @ViewBuilder private var refreshButton: some View {
+        let label = cachedInsight == nil ? "生成洞察" : "刷新"
+        Button {
+            Task { await generator.generateCustomerInsight(customer: customer, isRecording: isRecording) }
+        } label: {
+            Label(label, systemImage: "arrow.clockwise")
+        }
+        .buttonStyle(.borderedProminent).controlSize(.small)
+        .disabled(!canGenerate)
+        .help(isRecording ? "录音结束后再生成" : (!generator.ollamaAvailable ? "Ollama 未运行" : ""))
+    }
+
+    private func loadSummaries() {
+        var dict: [UUID: [String: String]] = [:]
+        for m in customerMeetings {
+            dict[m.id] = library.loadSummaries(meetingId: m.id)
+        }
+        viewState.summariesByMeeting = dict
     }
 }
 
