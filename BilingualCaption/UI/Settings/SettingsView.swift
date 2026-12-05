@@ -737,7 +737,13 @@ struct AboutSettingsView: View {
             Divider().padding(.horizontal, 60)
             VStack(spacing: 6) {
                 Text("技术栈").font(.caption.bold()).foregroundColor(.secondary)
-                Text("Swift · SwiftUI · WhisperKit · Ollama · pyannote").font(.caption).foregroundColor(.secondary)
+                Text("Swift · SwiftUI · WhisperKit · SherpaOnnx · Ollama · pyannote").font(.caption).foregroundColor(.secondary)
+            }
+            VStack(spacing: 4) {
+                Text("开源署名").font(.caption.bold()).foregroundColor(.secondary)
+                // FunASR License v1.1：商用须署名
+                Text("SenseVoice 语音识别模型由 Alibaba / FunAudioLLM 提供\n（FunASR License v1.1，可商用）")
+                    .font(.caption2).foregroundColor(.secondary).multilineTextAlignment(.center)
             }
             Spacer()
         }

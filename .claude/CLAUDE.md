@@ -52,6 +52,35 @@ grep -c "migrateLegacyIfNeeded" BilingualCaption/Meetings/MeetingLibrary.swift
 - **防抖语义**：编辑器输入 = 内存态立即更新 + 落盘延迟 1s + 切换会议先 flush 旧 pending + willTerminate 统一 flush；批处理/回填类写操作走立即落盘版
 - **新增存储**：优先进会议 bundle（meetings/<dirName>/），跨会议实体才放数据根目录
 
+## 依赖安装（sherpa-onnx binary artifact，重启免疫）
+
+Package.swift 包含 sherpa-onnx 2.0.3，其 XCFramework 约 400MB，SPM resolve 时从 GitHub releases 下载。
+**若网络超时**（国内常见），手工放置步骤：
+
+```bash
+cd ~/claude/Parlavox
+
+# 1. resolve 建目录结构（失败忽略）
+swift package resolve 2>/dev/null || true
+
+# 2. 只复制 macOS 两个 artifact（C1：不预铺 iOS/visionOS，checksum 不一致会误报）
+SRC=Spike/.build/artifacts    # Spike 包已下载的 artifact
+DST=.build/artifacts
+mkdir -p "$DST/sherpa-onnx/SherpaOnnxMacOS" "$DST/sherpa-onnx/SherpaOnnxMacOSShared"
+mkdir -p "$DST/onnxruntime-libs/OnnxruntimeMacOS" "$DST/onnxruntime-libs/OnnxruntimeMacOSShared"
+
+cp -R "$SRC/sherpa-onnx/SherpaOnnxMacOS/sherpa-onnx.xcframework"       "$DST/sherpa-onnx/SherpaOnnxMacOS/"
+cp -R "$SRC/sherpa-onnx/SherpaOnnxMacOSShared/sherpa-onnx.xcframework" "$DST/sherpa-onnx/SherpaOnnxMacOSShared/"
+cp -R "$SRC/onnxruntime-libs/OnnxruntimeMacOS/onnxruntime.xcframework"       "$DST/onnxruntime-libs/OnnxruntimeMacOS/"
+cp -R "$SRC/onnxruntime-libs/OnnxruntimeMacOSShared/onnxruntime.xcframework" "$DST/onnxruntime-libs/OnnxruntimeMacOSShared/"
+
+# 3. 再 resolve（有 artifact 后不再需要下载）
+swift package resolve
+make build
+```
+
+若出现 iOS/visionOS artifact 报错，仅在 SPM 明确要求时补，不要提前铺（checksum 不匹配会带偏排查）。
+
 ## 色板（禁 HSB，只用 RGB）
 
 色值一律用 `Color(red:green:blue:)` RGB 构造器，**禁止** `Color(hue:saturation:brightness:)`。引入新颜色前先 grep 现有定义，复用优先：

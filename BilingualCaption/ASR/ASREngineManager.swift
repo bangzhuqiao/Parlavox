@@ -96,6 +96,7 @@ final class ASREngineManager: ObservableObject {
 
     private var sfEngine: SpeechAnalyzerEngine?
     private var whisperEngine: WhisperKitEngine?
+    private var senseVoiceEngine: SenseVoiceEngine?   // P0-B: zh/mix/zh2en final 引擎
     private var partialEngine: (any ASREngine)?
 
     static var isWhisperActive: Bool = false
@@ -150,6 +151,31 @@ final class ASREngineManager: ObservableObject {
         debugLog.append("[\(time)] \(msg)")
         if debugLog.count > 50 { debugLog.removeFirst() }
         print("🔍 ASR:", msg)
+    }
+
+    // MARK: - SenseVoice 启动
+
+    private func startSenseVoice() async {
+        let sv = SenseVoiceEngine(channel: .local)
+        sv.recordingStartMs = recordingStartMs
+        sv.onError = { [weak self] err in
+            Task { @MainActor in self?.log("SenseVoice 错误: \(err)") }
+        }
+        sv.setResultHandler { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.isRecording else { return }
+                self.log("SV[final]: '\(result.text.prefix(30))'")
+                await self.handleASRResult(result, isPartial: false)
+                self.sfIgnoreBeforeMs = Int64(Date().timeIntervalSince1970 * 1000) - self.recordingStartMs
+                self.sfEngine?.resetUtterance(emitFinal: false)
+            }
+        }
+        do {
+            try await sv.start()
+            senseVoiceEngine = sv
+        } catch {
+            log("SenseVoice 启动失败: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Engine Factories
@@ -265,8 +291,18 @@ final class ASREngineManager: ObservableObject {
             log("SFSpeechRecognizer 失败: \(error.localizedDescription)")
         }
 
-        // WhisperKit：保证按当前设置的模型加载，加载完立刻接管 final
-        ensureWhisperLoaded()
+        // Final 引擎路由（P0-B）：预设决定 SenseVoice 或 WhisperKit
+        let modelMgr = SenseVoiceModelManager.shared
+        if preset.asrEngine == .senseVoice && modelMgr.isAvailable {
+            await startSenseVoice()
+            log("SenseVoice 启动 ✅（模型: \(modelMgr.modelPath)）")
+        } else {
+            if preset.asrEngine == .senseVoice {
+                // 降级：模型缺席，自动走 WhisperKit 显式 zh（A/B 实证）
+                log("⚠️ SenseVoice 模型缺席，降级 WhisperKit[\(preset.whisperLanguage)]（请在设置页下载模型）")
+            }
+            ensureWhisperLoaded()
+        }
 
         // 翻译可用性：真实探测（发一条测试翻译），不再只看"Ollama 在线"
         if preset.needsTranslation {
@@ -322,10 +358,12 @@ final class ASREngineManager: ObservableObject {
         // 结果经 Task{@MainActor} 回来，让出几次主线程等它们落到 segments 里
         for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
 
+        await senseVoiceEngine?.stop()
         isRecording = false
         whisperActive = false
         partialEngine = nil
         sfEngine = nil
+        senseVoiceEngine = nil
         watchdogTimer?.invalidate()
         watchdogTimer = nil
 
@@ -489,9 +527,12 @@ final class ASREngineManager: ObservableObject {
     // MARK: - Audio Feed
 
     func feedAudio(buffer: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
-        feedCount += 1   // 看门狗用：判断音频是否还在流进来
+        feedCount += 1
         await partialEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
-        if whisperActive {
+        // SenseVoice 路由：存在时接管 final，Whisper 只在降级时工作
+        if let sv = senseVoiceEngine {
+            await sv.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
+        } else if whisperActive {
             await whisperEngine?.feed(audioBuffer: buffer, absoluteStartMs: absoluteStartMs)
         }
     }

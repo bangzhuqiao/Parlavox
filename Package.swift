@@ -6,13 +6,16 @@ let package = Package(
     platforms: [.macOS(.v15)],
     dependencies: [
         .package(url: "https://github.com/argmaxinc/WhisperKit.git", from: "0.9.0"),
+        // sherpa-onnx：SenseVoice final 引擎。artifact 需手工放置（见 CLAUDE.md 依赖安装）
+        .package(url: "https://github.com/k2-fsa/sherpa-onnx", from: "2.0.3"),
     ],
     targets: [
         .executableTarget(
             name: "BilingualCaption",
             dependencies: [
-                .product(name: "WhisperKit", package: "WhisperKit"),
-                .product(name: "SpeakerKit", package: "WhisperKit"),
+                .product(name: "WhisperKit",  package: "WhisperKit"),
+                .product(name: "SpeakerKit",  package: "WhisperKit"),
+                .product(name: "sherpa-onnx", package: "sherpa-onnx"),
             ],
             path: "BilingualCaption",
             exclude: [
