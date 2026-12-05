@@ -4,10 +4,10 @@
 import SwiftUI
 import AppKit
 
-// MARK: - 会议库主视图（三栏：分组 / 会议列表 / 会议详情）
+// MARK: - 会议库主视图（两栏：分级树 / 会议详情）
 //
-// 取代旧 NotesListView。会议是聚合根：转写、手记、总结、音频都在会议详情里，
-// 文件夹只是可选的逻辑分组。
+// 会议是聚合根：转写、手记、总结、音频都在会议详情里。
+// 分级树列合并了原来的「文件夹面板」和「会议列表」，参考系统「笔记」App 的分级样式。
 
 final class MeetingLibraryViewState: ObservableObject {
     /// nil = 全部会议；NoteFolder.trashId = 垃圾箱；其余为文件夹 id
@@ -33,7 +33,6 @@ final class MeetingLibraryViewState: ObservableObject {
 }
 
 final class MeetingLibraryLayoutState: ObservableObject {
-    @Published var leftDraft: CGFloat? = nil
     @Published var listDraft: CGFloat? = nil
 }
 
@@ -41,39 +40,15 @@ struct MeetingLibraryView: View {
     @ObservedObject private var library = MeetingLibrary.shared
     @StateObject private var state = MeetingLibraryViewState()
     @StateObject private var layout = MeetingLibraryLayoutState()
-    @ObservedObject private var customerLibrary = CustomerLibrary.shared
 
-    @AppStorage("meetingLib.leftCollapsed")   private var leftCollapsed   = false
-    @AppStorage("meetingLib.leftManualWidth") private var leftManualWidth: Double = 0
-    @AppStorage("meetingLib.listWidth")       private var listManualWidth: Double = 0
+    @AppStorage("meetingLib.listWidth") private var listManualWidth: Double = 0
 
-    private var fitWidth: CGFloat {
-        let font  = NSFont.systemFont(ofSize: NSFont.systemFontSize)
-        let attrs: [NSAttributedString.Key: Any] = [.font: font]
-        let names = ["全部会议", "未分类", "垃圾箱"]
-            + library.folders.map(\.name)
-            + customerLibrary.customers.map(\.name)
-        return fitLeftWidth(textWidths: names.map { ($0 as NSString).size(withAttributes: attrs).width })
-    }
-    private var displayLeftWidth: CGFloat {
-        leftCollapsed ? 52 : (layout.leftDraft ?? resolveColumnWidth(manual: CGFloat(leftManualWidth), auto: fitWidth))
-    }
     private var displayListWidth: CGFloat {
-        layout.listDraft ?? resolveColumnWidth(manual: CGFloat(listManualWidth), auto: 250)
+        layout.listDraft ?? resolveColumnWidth(manual: CGFloat(listManualWidth), auto: 280)
     }
 
     var body: some View {
         HStack(spacing: 0) {
-            LibraryFolderPanel(library: library, state: state)
-                .frame(width: displayLeftWidth)
-
-            ColumnDivider(
-                onDrag: { delta in layout.leftDraft = clampLeftWidth((layout.leftDraft ?? displayLeftWidth) + delta) },
-                onEnd:  { if let d = layout.leftDraft { leftManualWidth = Double(d); layout.leftDraft = nil } },
-                onDoubleClick: { leftManualWidth = 0 },
-                collapseHandle: (leftCollapsed, { leftCollapsed.toggle() })
-            )
-
             MeetingListPanel(library: library, state: state)
                 .frame(width: displayListWidth)
 
@@ -92,8 +67,6 @@ struct MeetingLibraryView: View {
         .sheet(isPresented: $state.showNewCustomer) {
             LibraryNewCustomerSheet(isPresented: $state.showNewCustomer)
         }
-        // 录音停止/离线转写入库后：toast 点「查看」跳到会议库时，新会议自动选中，
-        // 不用在列表里翻（v2 评审发现）
         .onChange(of: library.lastCreatedMeetingId) { _, newId in
             guard let newId else { return }
             state.selectedFolderId = nil
@@ -103,17 +76,17 @@ struct MeetingLibraryView: View {
     }
 }
 
-// MARK: - 列1：分组面板
+// MARK: - 列宽与组 key 纯函数（mirror 测试覆盖）
 
-// MARK: - 列宽纯函数（mirror 测试覆盖）
-
-/// 由各行文本宽度求自适应左列宽：横向开销 = padding10+icon18+间距8+计数余量28+padding10+容器padding8 = 82
-func fitLeftWidth(textWidths: [CGFloat]) -> CGFloat {
-    min(240, max(140, (textWidths.max() ?? 0) + 82))
-}
 func resolveColumnWidth(manual: CGFloat, auto: CGFloat) -> CGFloat { manual > 0 ? manual : auto }
-func clampLeftWidth(_ w: CGFloat) -> CGFloat { min(240, max(140, w)) }
-func clampListWidth(_ w: CGFloat) -> CGFloat { min(320, max(200, w)) }
+func clampListWidth(_ w: CGFloat) -> CGFloat { min(360, max(220, w)) }   // 分级树需更宽余量 [220,360]
+
+/// 组折叠状态序列化：逗号分隔字符串 ↔ Set<String>
+func parseGroupKeys(_ raw: String) -> Set<String> {
+    guard !raw.isEmpty else { return [] }
+    return Set(raw.split(separator: ",").map(String.init))
+}
+func serializeGroupKeys(_ s: Set<String>) -> String { s.sorted().joined(separator: ",") }
 
 /// B3 拖放 payload 解析（逗号分隔 UUID 字符串）
 private func parseDragPayload(_ payload: [String]) -> [UUID] {
@@ -121,289 +94,16 @@ private func parseDragPayload(_ payload: [String]) -> [UUID] {
         .compactMap { UUID(uuidString: String($0).trimmingCharacters(in: .whitespaces)) }
 }
 
-struct LibraryFolderPanel: View {
-    @ObservedObject var library: MeetingLibrary
-    @ObservedObject var state: MeetingLibraryViewState
-    @ObservedObject private var customerLibrary = CustomerLibrary.shared
-    @AppStorage("meetingLib.leftCollapsed") private var leftCollapsed = false
+private let customerEmerald = Color(red: 0.15, green: 0.50, blue: 0.38)
 
-    var body: some View {
-        Group {
-            if leftCollapsed { collapsedRail } else { expandedPanel }
-        }
-        .background(Color.secondary.opacity(0.04))
-        .background(
-            Button("") { leftCollapsed.toggle() }
-                .keyboardShortcut("s", modifiers: [.option, .command])
-                .opacity(0)
-        )
-    }
-
-    // MARK: 展开态（无任何折叠条件）
-
-    @ViewBuilder private var expandedPanel: some View {
-        VStack(spacing: 0) {
-            HStack {
-                Text("会议库").font(.headline)
-                Spacer()
-                Button { state.showNewFolder = true } label: {
-                    Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
-                }
-                .buttonStyle(.plain).help("新建文件夹")
-            }
-            .padding(.horizontal, 12).padding(.vertical, 10)
-
-            Divider()
-
-            ScrollView {
-                VStack(spacing: 2) {
-                    LibraryFolderButton(
-                        icon: "tray.full.fill", name: "全部会议",
-                        count: library.activeMeetings.count,
-                        color: .accentColor, isSelected: state.selectedFolderId == nil
-                    ) { state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-
-                    LibraryFolderButton(
-                        icon: "tray", name: "未分类",
-                        count: library.meetings(inFolder: nil).count,
-                        color: .secondary,
-                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
-                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-                    .dropDestination(for: String.self) { payload, _ in
-                        parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
-                        state.selectedMeetingIds = []; state.selectionAnchor = nil
-                        return true
-                    }
-
-                    if !library.folders.isEmpty {
-                        Divider().padding(.horizontal, 8).padding(.vertical, 2)
-                        ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
-                            LibraryFolderRow(folder: folder, library: library, state: state)
-                        }
-                    }
-
-                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
-
-                    LibraryFolderButton(
-                        icon: "trash.fill", name: "垃圾箱",
-                        count: library.trashedMeetings.count,
-                        color: library.trashedMeetings.isEmpty ? .secondary : .red,
-                        isSelected: state.selectedFolderId == NoteFolder.trashId
-                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-                    .dropDestination(for: String.self) { payload, _ in
-                        parseDragPayload(payload).forEach { library.deleteMeeting($0) }
-                        state.selectedMeetingIds = []; state.selectionAnchor = nil
-                        return true
-                    }
-
-                    Divider().padding(.horizontal, 8).padding(.vertical, 4)
-
-                    HStack {
-                        Text("客户").font(.caption).foregroundColor(.secondary)
-                        Spacer()
-                        Button { state.showNewCustomer = true } label: {
-                            Image(systemName: "person.badge.plus").foregroundColor(.secondary)
-                        }
-                        .buttonStyle(.plain).help("新建客户")
-                    }
-                    .padding(.horizontal, 10).padding(.vertical, 2)
-
-                    ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
-                        LibraryCustomerRow(customer: customer, library: library, state: state, customerLibrary: customerLibrary)
-                    }
-                }
-                .padding(.vertical, 6).padding(.horizontal, 4)
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .frame(maxHeight: .infinity)
-    }
-
-    // MARK: 折叠态图标轨（独立视图树，52pt，无任何展开态残留）
-
-    @ViewBuilder private var collapsedRail: some View {
-        VStack(spacing: 0) {
-            Button { state.showNewFolder = true } label: {
-                Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
-            }
-            .buttonStyle(.plain).help("新建文件夹")
-            .padding(.vertical, 10)
-
-            Divider()
-
-            ScrollView(.vertical, showsIndicators: false) {
-                VStack(spacing: 2) {
-                    LibraryFolderButton(
-                        icon: "tray.full.fill", name: "全部会议",
-                        count: library.activeMeetings.count,
-                        color: .accentColor, isSelected: state.selectedFolderId == nil,
-                        collapsed: true
-                    ) { state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-
-                    LibraryFolderButton(
-                        icon: "tray", name: "未分类",
-                        count: library.meetings(inFolder: nil).count,
-                        color: .secondary,
-                        isSelected: state.selectedFolderId == MeetingLibraryViewState.uncategorizedId,
-                        collapsed: true
-                    ) { state.selectedFolderId = MeetingLibraryViewState.uncategorizedId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-                    .dropDestination(for: String.self) { payload, _ in
-                        parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: nil) }
-                        state.selectedMeetingIds = []; state.selectionAnchor = nil
-                        return true
-                    }
-
-                    ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
-                        LibraryFolderRow(folder: folder, library: library, state: state)
-                    }
-
-                    LibraryFolderButton(
-                        icon: "trash.fill", name: "垃圾箱",
-                        count: library.trashedMeetings.count,
-                        color: library.trashedMeetings.isEmpty ? .secondary : .red,
-                        isSelected: state.selectedFolderId == NoteFolder.trashId,
-                        collapsed: true
-                    ) { state.selectedFolderId = NoteFolder.trashId; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-                    .dropDestination(for: String.self) { payload, _ in
-                        parseDragPayload(payload).forEach { library.deleteMeeting($0) }
-                        state.selectedMeetingIds = []; state.selectionAnchor = nil
-                        return true
-                    }
-
-                    Button { state.showNewCustomer = true } label: {
-                        Image(systemName: "person.badge.plus").foregroundColor(.secondary)
-                    }
-                    .buttonStyle(.plain).help("新建客户")
-                    .padding(.vertical, 4)
-
-                    ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
-                        LibraryCustomerRow(customer: customer, library: library, state: state, customerLibrary: customerLibrary)
-                    }
-                }
-                .padding(.vertical, 6).padding(.horizontal, 2)
-            }
-            .frame(maxHeight: .infinity)
-        }
-        .frame(width: 52)
-        .frame(maxHeight: .infinity)
-    }
-}
 
 final class RenameState: ObservableObject {
     @Published var isRenaming = false
     @Published var text = ""
 }
 
-typealias LibraryFolderRowState = RenameState
 
-struct LibraryFolderRow: View {
-    let folder: NoteFolder
-    @ObservedObject var library: MeetingLibrary
-    @ObservedObject var state: MeetingLibraryViewState
-    @StateObject private var rowState = LibraryFolderRowState()
-    @AppStorage("meetingLib.leftCollapsed") private var leftCollapsed = false
 
-    var body: some View {
-        Group {
-            if rowState.isRenaming && !folder.isDefault {
-                HStack(spacing: 6) {
-                    Image(systemName: "folder.fill").foregroundColor(.accentColor).frame(width: 18)
-                    TextField("", text: $rowState.text, onCommit: commitRename)
-                        .textFieldStyle(.plain).font(.body)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.accentColor.opacity(0.1)))
-            } else {
-                LibraryFolderButton(
-                    icon: folder.isDefault ? "folder.fill" : "folder",
-                    name: folder.name,
-                    count: library.meetings(inFolder: folder.id).count,
-                    color: .accentColor,
-                    isSelected: state.selectedFolderId == folder.id,
-                    collapsed: leftCollapsed
-                ) { state.selectedFolderId = folder.id; state.selectedCustomerId = nil; state.selectedMeetingId = nil }
-                .dropDestination(for: String.self) { payload, _ in
-                    parseDragPayload(payload).forEach { library.moveMeeting($0, toFolder: folder.id) }
-                    state.selectedMeetingIds = []; state.selectionAnchor = nil
-                    return true
-                }
-                .contextMenu {
-                    if !folder.isDefault {
-                        Button("重命名") {
-                            leftCollapsed = false   // 折叠态自动展开，52pt 放不下 TextField
-                            rowState.text = folder.name
-                            rowState.isRenaming = true
-                        }
-                        Divider()
-                        Button("删除文件夹", role: .destructive) {
-                            library.deleteFolder(folder)
-                            if state.selectedFolderId == folder.id {
-                                state.selectedFolderId = nil
-                                state.selectedCustomerId = nil
-                                state.selectedMeetingId = nil
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    private func commitRename() {
-        let name = rowState.text.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty { library.renameFolder(folder, to: name) }
-        rowState.isRenaming = false
-    }
-}
-
-struct LibraryFolderButton: View {
-    let icon: String
-    let name: String
-    let count: Int
-    let color: Color
-    let isSelected: Bool
-    var collapsed: Bool = false
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            if collapsed {
-                ZStack(alignment: .topTrailing) {
-                    Image(systemName: icon)
-                        .foregroundColor(isSelected ? .white : color)
-                        .frame(width: 32, height: 24)
-                    if count > 0 {
-                        Text("\(count)")
-                            .font(.system(size: 8, weight: .bold))
-                            .foregroundColor(isSelected ? color : .white)
-                            .padding(.horizontal, 3).padding(.vertical, 1)
-                            .background(Capsule().fill(isSelected ? Color.white.opacity(0.85) : color))
-                            .offset(x: 6, y: -4)
-                    }
-                }
-                .frame(maxWidth: .infinity)
-                .padding(.vertical, 5)
-                .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? color : Color.clear))
-            } else {
-                HStack(spacing: 8) {
-                    Image(systemName: icon)
-                        .foregroundColor(isSelected ? .white : color).frame(width: 18)
-                    Text(name).font(.body)
-                        .foregroundColor(isSelected ? .white : .primary).lineLimit(1)
-                    Spacer()
-                    if count > 0 {
-                        Text("\(count)").font(.caption2)
-                            .foregroundColor(isSelected ? .white.opacity(0.75) : .secondary)
-                    }
-                }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? color : Color.clear))
-            }
-        }
-        .buttonStyle(.plain)
-        .help(collapsed ? "\(name)（\(count)）" : "")
-    }
-}
 
 // MARK: - 列分隔条
 
@@ -456,71 +156,93 @@ struct ColumnDivider: View {
     }
 }
 
-// MARK: - 客户行
 
-private let customerEmerald = Color(red: 0.15, green: 0.50, blue: 0.38)
+// MARK: - 组头行
 
-typealias LibraryCustomerRowState = RenameState
-
-struct LibraryCustomerRow: View {
-    let customer: Customer
+struct LibraryGroupHeaderRow: View {
+    let icon: String
+    let name: String
+    let count: Int
+    let color: Color
+    let isExpanded: Bool
+    let isSelected: Bool
+    let onTap: () -> Void
+    var folder: NoteFolder? = nil
+    var customer: Customer? = nil
+    var isTrashGroup: Bool = false
     @ObservedObject var library: MeetingLibrary
     @ObservedObject var state: MeetingLibraryViewState
     @ObservedObject var customerLibrary: CustomerLibrary
-    @StateObject private var rowState = LibraryCustomerRowState()
-    @AppStorage("meetingLib.leftCollapsed") private var leftCollapsed = false
+    var onEmptyTrash: (() -> Void)? = nil
 
-    private var meetingCount: Int {
-        library.activeMeetings.filter { $0.customerId == customer.id }.count
-    }
+    @StateObject private var renameState = RenameState()
 
     var body: some View {
         Group {
-            if rowState.isRenaming {
-                HStack(spacing: 6) {
-                    Image(systemName: "person.fill").foregroundColor(customerEmerald).frame(width: 18)
-                    TextField("", text: $rowState.text, onCommit: commitRename)
+            if renameState.isRenaming {
+                HStack(spacing: 8) {
+                    Image(systemName: icon).foregroundColor(color).font(.caption).frame(width: 18)
+                    TextField("", text: $renameState.text, onCommit: commitRename)
                         .textFieldStyle(.plain).font(.body)
                 }
-                .padding(.horizontal, 10).padding(.vertical, 6)
-                .background(RoundedRectangle(cornerRadius: 7).fill(customerEmerald.opacity(0.1)))
+                .padding(.leading, 10).padding(.trailing, 10).padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 7).fill(color.opacity(0.1)))
             } else {
-                LibraryFolderButton(
-                    icon: "person.fill",
-                    name: customer.name,
-                    count: meetingCount,
-                    color: customerEmerald,
-                    isSelected: state.selectedCustomerId == customer.id,
-                    collapsed: leftCollapsed
-                ) {
-                    state.selectedCustomerId = customer.id
-                    state.selectedFolderId = nil
-                    state.selectedMeetingId = nil
-                }
-                .contextMenu {
-                    Button("重命名") {
-                        leftCollapsed = false   // 折叠态自动展开
-                        rowState.text = customer.name
-                        rowState.isRenaming = true
-                    }
-                    Divider()
-                    // G2：删除客户时清理选中态（照 deleteFolder 模式）
-                    Button("删除客户", role: .destructive) {
-                        customerLibrary.deleteCustomer(customer)
-                        if state.selectedCustomerId == customer.id {
-                            state.selectedCustomerId = nil
-                            state.selectedMeetingId = nil
+                Button(action: onTap) {
+                    HStack(spacing: 8) {
+                        Image(systemName: "chevron.right")
+                            .font(.caption2).foregroundColor(.secondary)
+                            .rotationEffect(.degrees(isExpanded ? 90 : 0))
+                            .frame(width: 12)
+                        Image(systemName: icon)
+                            .foregroundColor(isSelected ? .white : color).frame(width: 18)
+                        Text(name).font(.body)
+                            .foregroundColor(isSelected ? .white : .primary).lineLimit(1)
+                        Spacer()
+                        if count > 0 {
+                            Text("\(count)").font(.caption2)
+                                .foregroundColor(isSelected ? .white.opacity(0.75) : .secondary)
                         }
                     }
+                    .padding(.horizontal, 10).padding(.vertical, 6)
+                    .background(RoundedRectangle(cornerRadius: 7).fill(isSelected ? color : Color.clear))
                 }
+                .buttonStyle(.plain)
+                .contextMenu { contextMenuContent }
             }
         }
     }
 
+    @ViewBuilder private var contextMenuContent: some View {
+        if let folder = folder, !folder.isDefault {
+            Button("重命名") { renameState.text = folder.name; renameState.isRenaming = true }
+            Divider()
+            Button("删除文件夹", role: .destructive) {
+                library.deleteFolder(folder)
+                if state.selectedFolderId == folder.id {
+                    state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil
+                }
+            }
+        } else if let customer = customer {
+            Button("重命名") { renameState.text = customer.name; renameState.isRenaming = true }
+            Divider()
+            Button("删除客户", role: .destructive) {
+                customerLibrary.deleteCustomer(customer)
+                if state.selectedCustomerId == customer.id {
+                    state.selectedCustomerId = nil; state.selectedMeetingId = nil
+                }
+            }
+        } else if isTrashGroup {
+            Button("清空垃圾箱…", role: .destructive) { onEmptyTrash?() }
+        }
+    }
+
     private func commitRename() {
-        let name = rowState.text.trimmingCharacters(in: .whitespaces)
-        if !name.isEmpty { customerLibrary.renameCustomer(customer, to: name) }
-        rowState.isRenaming = false
+        let name = renameState.text.trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { renameState.isRenaming = false; return }
+        if let folder = folder { library.renameFolder(folder, to: name) }
+        else if let customer = customer { customerLibrary.renameCustomer(customer, to: name) }
+        renameState.isRenaming = false
     }
 }
 
@@ -541,47 +263,75 @@ struct MeetingListPanel: View {
     @ObservedObject private var customerLibrary = CustomerLibrary.shared
     @StateObject private var panelState = MeetingListPanelState()
 
-    var isTrash: Bool { state.selectedFolderId == NoteFolder.trashId }
+    @AppStorage("meetingLib.collapsedGroups") private var collapsedGroupsRaw: String = ""
 
-    var meetings: [Meeting] {
-        if let cid = state.selectedCustomerId {
-            return library.activeMeetings.filter { $0.customerId == cid }
-        }
-        if isTrash { return library.trashedMeetings }
-        if state.selectedFolderId == nil { return library.activeMeetings }
-        if state.selectedFolderId == MeetingLibraryViewState.uncategorizedId { return library.meetings(inFolder: nil) }
-        return library.meetings(inFolder: state.selectedFolderId)
+    // MARK: - 组展开状态
+
+    private var collapsedGroups: Set<String> { parseGroupKeys(collapsedGroupsRaw) }
+
+    private func toggleGroup(key: String) {
+        var g = collapsedGroups
+        if g.contains(key) { g.remove(key) } else { g.insert(key) }
+        collapsedGroupsRaw = serializeGroupKeys(g)
     }
 
-    var panelTitle: String {
-        if let cid = state.selectedCustomerId {
-            return customerLibrary.customers.first { $0.id == cid }?.name ?? "客户"
-        }
-        if isTrash { return "垃圾箱" }
-        guard let fid = state.selectedFolderId else { return "全部会议" }
-        if fid == MeetingLibraryViewState.uncategorizedId { return "未分类" }
-        return library.folders.first { $0.id == fid }?.name ?? "会议"
-    }
-
-    @ViewBuilder
-    private var meetingListContent: some View {
-        ScrollView {
-            LazyVStack(spacing: 2) {
-                ForEach(meetings) { meeting in
-                    MeetingRowButton(
-                        meeting: meeting,
-                        isSelected: state.selectedMeetingIds.contains(meeting.id),
-                        isPrimary: state.selectedMeetingId == meeting.id,
-                        isTrash: isTrash,
-                        library: library,
-                        state: state,
-                        meetings: meetings
-                    )
-                }
+    private func isGroupSelected(key: String) -> Bool {
+        switch key {
+        case "all":   return state.selectedFolderId == nil && state.selectedCustomerId == nil
+        case "uncat": return state.selectedFolderId == MeetingLibraryViewState.uncategorizedId
+        case "trash": return state.selectedFolderId == NoteFolder.trashId
+        default:
+            if key.hasPrefix("cust:"),
+               let uuidStr = key.split(separator: ":").last,
+               let uuid = UUID(uuidString: String(uuidStr)) {
+                return state.selectedCustomerId == uuid
             }
-            .padding(.vertical, 6).padding(.horizontal, 4)
+            return state.selectedFolderId == UUID(uuidString: key)
         }
     }
+
+    private func selectGroup(key: String) {
+        switch key {
+        case "all":
+            state.selectedFolderId = nil; state.selectedCustomerId = nil; state.selectedMeetingId = nil
+        case "uncat":
+            state.selectedFolderId = MeetingLibraryViewState.uncategorizedId
+            state.selectedCustomerId = nil; state.selectedMeetingId = nil
+        case "trash":
+            state.selectedFolderId = NoteFolder.trashId
+            state.selectedCustomerId = nil; state.selectedMeetingId = nil
+        default:
+            if key.hasPrefix("cust:"),
+               let uuidStr = key.split(separator: ":").last,
+               let uuid = UUID(uuidString: String(uuidStr)) {
+                state.selectedCustomerId = uuid
+                state.selectedFolderId = nil; state.selectedMeetingId = nil
+            } else if let uuid = UUID(uuidString: key) {
+                state.selectedFolderId = uuid
+                state.selectedCustomerId = nil; state.selectedMeetingId = nil
+            }
+        }
+    }
+
+    // MARK: - 可见会议列表（⇧ 区间坐标空间）
+
+    private var visibleMeetings: [Meeting] {
+        var result: [Meeting] = []
+        let g = collapsedGroups
+        if !g.contains("all")   { result.append(contentsOf: library.activeMeetings) }
+        if !g.contains("uncat") { result.append(contentsOf: library.meetings(inFolder: nil)) }
+        for folder in library.folders.filter({ $0.parentId == nil }).sorted(by: { $0.sortOrder < $1.sortOrder }) {
+            if !g.contains(folder.id.uuidString) { result.append(contentsOf: library.meetings(inFolder: folder.id)) }
+        }
+        if !g.contains("trash") { result.append(contentsOf: library.trashedMeetings) }
+        for customer in customerLibrary.customers.sorted(by: { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) {
+            let key = "cust:" + customer.id.uuidString
+            if !g.contains(key) { result.append(contentsOf: library.activeMeetings.filter { $0.customerId == customer.id }) }
+        }
+        return result
+    }
+
+    // MARK: - body
 
     var body: some View {
         panelContent
@@ -591,16 +341,24 @@ struct MeetingListPanel: View {
             .onKeyPress(.escape) { state.selectedMeetingIds = []; state.selectionAnchor = nil; return .handled }
             .onKeyPress("a") {
                 guard NSEvent.modifierFlags.contains(.command) else { return .ignored }
-                state.selectedMeetingIds = Set(meetings.map(\.id)); return .handled
+                state.selectedMeetingIds = Set(visibleMeetings.map(\.id)); return .handled
             }
             .onKeyPress(.delete) {
-                let toDelete = state.selectedMeetingIds.intersection(Set(meetings.map(\.id)))
+                // ⌫ 只软删非垃圾箱会议（⑨ 保留：垃圾箱永久删只走右键/清空 alert）
+                let trashIds = Set(library.trashedMeetings.map(\.id))
+                let toDelete = state.selectedMeetingIds.filter { !trashIds.contains($0) }
                 batchSoftDelete(toDelete); return .handled
             }
             .onChange(of: library.meetings) { _, _ in reconcileSelection() }
             .onChange(of: state.selectedFolderId) { _, _ in clearSelection() }
-            .onChange(of: state.selectedCustomerId) { _, _ in clearSelection() }  // G1：切客户清多选
+            .onChange(of: state.selectedCustomerId) { _, _ in clearSelection() }  // G1
             .onChange(of: panelState.searchQuery) { _, q in if !q.isEmpty { clearSelection() } }
+            .onAppear {
+                // 垃圾箱默认折叠（key 从未写入时初始化）
+                if UserDefaults.standard.object(forKey: "meetingLib.collapsedGroups") == nil {
+                    collapsedGroupsRaw = "trash"
+                }
+            }
             .alert("清空垃圾箱", isPresented: $panelState.showEmptyTrashAlert) {
                 Button("取消", role: .cancel) {}
                 Button("清空", role: .destructive) {
@@ -621,85 +379,166 @@ struct MeetingListPanel: View {
             } message: { Text("此操作不可恢复（含音频与转写）。") }
     }
 
+    // MARK: - 面板内容
+
     @ViewBuilder
     private var panelContent: some View {
         VStack(spacing: 0) {
+            // 标题栏：会议库 + 新建按钮
             HStack {
-                Text(panelTitle).font(.headline)
-                Text("(\(meetings.count))").font(.caption).foregroundColor(.secondary)
+                Text("会议库").font(.headline)
                 Spacer()
                 if panelState.isSearchActive {
                     Text("\(panelState.searchResults.count) 场").font(.caption2).foregroundColor(.secondary)
                 }
-                if isTrash && !library.trashedMeetings.isEmpty {
-                    Button("清空垃圾箱") { panelState.showEmptyTrashAlert = true }
-                        .foregroundColor(.red).font(.caption)
-                        .help("永久删除垃圾箱中的所有会议，不可恢复")
+                Button { state.showNewFolder = true } label: {
+                    Image(systemName: "folder.badge.plus").foregroundColor(.secondary)
                 }
+                .buttonStyle(.plain).help("新建文件夹")
+                Button { state.showNewCustomer = true } label: {
+                    Image(systemName: "person.badge.plus").foregroundColor(.secondary)
+                }
+                .buttonStyle(.plain).help("新建客户")
             }
             .padding(.horizontal, 12).padding(.vertical, 10)
 
-            // 搜索框（垃圾箱不可搜）
+            // 搜索框
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass").foregroundColor(.secondary).font(.caption)
                 TextField("搜索会议…", text: $panelState.searchQuery)
                     .textFieldStyle(.plain).font(.body)
-                    .disabled(isTrash)
                 if panelState.isSearchActive {
                     Button { panelState.searchQuery = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundColor(.secondary)
                     }
-                    .buttonStyle(.plain)
-                    .help("清除搜索")
+                    .buttonStyle(.plain).help("清除搜索")
                 }
             }
             .padding(.horizontal, 10).padding(.vertical, 6)
             .background(Color(NSColor.controlBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
             .padding(.horizontal, 10).padding(.bottom, 6)
             .onChange(of: panelState.searchQuery) { _, query in
-                // 300ms 防抖：取消上一次未执行的搜索，快速输入只触发最后一次全量扫描
                 panelState.searchTask?.cancel()
                 panelState.searchTask = Task {
                     try? await Task.sleep(nanoseconds: 300_000_000)
                     guard !Task.isCancelled else { return }
-                    await MainActor.run {
-                        panelState.searchResults = library.search(query: query)
-                    }
+                    await MainActor.run { panelState.searchResults = library.search(query: query) }
                 }
             }
 
             Divider()
 
-            if meetings.isEmpty {
+            // C1 分支顺序：全库空 → 搜索激活 → 分级树
+            let fullLibraryEmpty = library.activeMeetings.isEmpty && library.trashedMeetings.isEmpty
+            if fullLibraryEmpty {
                 VStack(spacing: 12) {
-                    Image(systemName: isTrash ? "trash" : "waveform.and.mic")
-                        .font(.largeTitle).foregroundColor(.secondary)
-                    Text(isTrash ? "垃圾箱为空" : "暂无会议").foregroundColor(.secondary)
-                    if !isTrash {
-                        Text("录音停止后会议自动出现在这里")
-                            .font(.caption).foregroundColor(.secondary)
-                    }
+                    Image(systemName: "waveform.and.mic").font(.largeTitle).foregroundColor(.secondary)
+                    Text("暂无会议").foregroundColor(.secondary)
+                    Text("录音停止后会议自动出现在这里").font(.caption).foregroundColor(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if panelState.isSearchActive {
-                // 搜索结果视图
-                SearchResultsView(
-                    results: panelState.searchResults,
-                    query: panelState.searchQuery,
-                    state: state
-                )
+                SearchResultsView(results: panelState.searchResults, query: panelState.searchQuery, state: state)
             } else {
-                meetingListContent
+                treeContent
             }
         }
     }
 
-    // MARK: - 批量操作辅助
+    // MARK: - 分级树
+
+    @ViewBuilder
+    private var treeContent: some View {
+        ScrollView {
+            LazyVStack(spacing: 2) {
+                groupSection(key: "all", icon: "tray.full.fill", name: "全部会议",
+                             color: .accentColor, meetings: library.activeMeetings, isTrashGroup: false)
+
+                groupSection(key: "uncat", icon: "tray", name: "未分类",
+                             color: .secondary, meetings: library.meetings(inFolder: nil), isTrashGroup: false,
+                             dropAction: { parseDragPayload($0).forEach { library.moveMeeting($0, toFolder: nil) } })
+
+                ForEach(library.folders.filter { $0.parentId == nil }.sorted { $0.sortOrder < $1.sortOrder }) { folder in
+                    groupSection(key: folder.id.uuidString, icon: "folder", name: folder.name,
+                                 color: .accentColor, meetings: library.meetings(inFolder: folder.id),
+                                 isTrashGroup: false, folder: folder,
+                                 dropAction: { parseDragPayload($0).forEach { library.moveMeeting($0, toFolder: folder.id) } })
+                }
+
+                groupSection(key: "trash", icon: "trash.fill", name: "垃圾箱",
+                             color: library.trashedMeetings.isEmpty ? .secondary : .red,
+                             meetings: library.trashedMeetings, isTrashGroup: true,
+                             dropAction: { parseDragPayload($0).forEach { library.deleteMeeting($0) } })
+
+                // C4：客户区头（caption 标签，无按钮——按钮已在标题栏）
+                if !customerLibrary.customers.isEmpty {
+                    Text("客户")
+                        .font(.caption).foregroundColor(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 2)
+
+                    ForEach(customerLibrary.customers.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }) { customer in
+                        groupSection(key: "cust:" + customer.id.uuidString,
+                                     icon: "person.fill", name: customer.name, color: customerEmerald,
+                                     meetings: library.activeMeetings.filter { $0.customerId == customer.id },
+                                     isTrashGroup: false, customer: customer)
+                    }
+                }
+            }
+            .padding(.vertical, 6).padding(.horizontal, 4)
+        }
+    }
+
+    @ViewBuilder
+    private func groupSection(
+        key: String, icon: String, name: String, color: Color,
+        meetings: [Meeting], isTrashGroup: Bool,
+        folder: NoteFolder? = nil, customer: Customer? = nil,
+        dropAction: (([String]) -> Void)? = nil
+    ) -> some View {
+        let isExpanded = !collapsedGroups.contains(key)
+
+        LibraryGroupHeaderRow(
+            icon: icon, name: name, count: meetings.count,
+            color: color, isExpanded: isExpanded, isSelected: isGroupSelected(key: key),
+            onTap: { selectGroup(key: key); toggleGroup(key: key) },
+            folder: folder, customer: customer, isTrashGroup: isTrashGroup,
+            library: library, state: state, customerLibrary: customerLibrary,
+            onEmptyTrash: isTrashGroup ? { panelState.showEmptyTrashAlert = true } : nil
+        )
+        .dropDestination(for: String.self) { payload, _ in
+            guard let action = dropAction else { return false }
+            action(payload); state.selectedMeetingIds = []; state.selectionAnchor = nil; return true
+        }
+
+        if isExpanded {
+            if meetings.isEmpty {
+                Text("暂无会议")
+                    .font(.caption).foregroundColor(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.leading, 30).padding(.vertical, 4)
+            } else {
+                ForEach(meetings) { meeting in
+                    MeetingRowButton(
+                        meeting: meeting,
+                        isSelected: state.selectedMeetingIds.contains(meeting.id),
+                        isPrimary: state.selectedMeetingId == meeting.id,
+                        isTrash: isTrashGroup,
+                        library: library, state: state,
+                        meetings: visibleMeetings
+                    )
+                    .padding(.leading, 18)
+                }
+            }
+        }
+    }
+
+    // MARK: - 辅助
 
     private func batchSoftDelete(_ ids: Set<UUID>) {
         guard !ids.isEmpty else { return }
         ids.forEach { library.deleteMeeting($0) }
-        clearSelection()   // C4
+        clearSelection()
     }
 
     private func clearSelection() {
@@ -708,7 +547,6 @@ struct MeetingListPanel: View {
     }
 
     private func reconcileSelection() {
-        // C1：library.meetings 变化后清理失效的选中状态
         let valid = state.selectedMeetingIds.filter { library.meeting(id: $0) != nil }
         state.selectedMeetingIds = valid
         if let sid = state.selectedMeetingId, library.meeting(id: sid) == nil {
