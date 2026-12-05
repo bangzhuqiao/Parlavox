@@ -40,6 +40,7 @@ final class TranslationCoordinator {
     /// 单飞：上一个 partial 翻译没回来之前不发新的（16GB 机器 qwen 与 ASR 并发，必须保守）
     private var partialInFlight = false
     private var lastPartialAt = Date.distantPast
+    /// 代次计数：final 派发或新 partial 派发都会使在途旧 partial 结果失效，防止旧译文覆盖新内容
     private var partialGen = 0
     // R1: 预设翻译方向（prepare(for:) 时注入），zh2en 预设固定 zh→en，其余按段动态
     private var presetDirection: TranslationDirection = .perSegment
