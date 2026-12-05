@@ -1,5 +1,6 @@
 // SenseVoice-Small offline recognizer（非流式）
-// 分段策略：固定 30s 窗 + 5s 重叠词级去重（CER 报告中注明此去重可能影响绝对值）
+// 分段策略：固定 30s 窗 + 5s 重叠字符级去重（mergeOverlap，P0-A.1 F1 修复）
+// 注：最长字符匹配可能偶发误吞新段首字符，spike 可接受，报告模板已注明
 
 import Foundation
 import SherpaOnnx
