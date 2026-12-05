@@ -2096,6 +2096,8 @@ struct MeetingSegmentEditorRow: View {
         ))
     }
 
+    @FocusState private var focusedField: MeetingSegmentRowState.EditingField?
+
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
@@ -2109,53 +2111,82 @@ struct MeetingSegmentEditorRow: View {
                 Text(segment.displayTimestamp).font(.caption2.monospaced()).foregroundColor(.secondary)
             }
 
-            // ZStack：隐藏 Text 承载内容高度，TextEditor 填满该高度不产生内部滚动条
-            ZStack(alignment: .topLeading) {
-                Text(rowState.originalText.isEmpty ? " " : rowState.originalText)
-                    .font(.body)
-                    .foregroundColor(.clear)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 8)
+            // 原文：展示态 or 编辑态（不共存 TextEditor 与 Text，彻底消除滑轨）
+            if rowState.editing == .original {
                 TextEditor(text: $rowState.originalText)
                     .font(.body)
                     .scrollContentBackground(.hidden)
+                    .scrollIndicators(.never)
+                    .scrollDisabled(true)
+                    .focused($focusedField, equals: .original)
+                    .onExitCommand { commitAndExit() }
+                    .frame(minHeight: 36)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.10)))
                     .onChange(of: rowState.originalText) { _, v in
-                        segment.originalText = v
-                        onSave()
+                        segment.originalText = v; onSave()
                     }
+            } else {
+                Text(rowState.originalText.isEmpty ? "点按输入原文" : rowState.originalText)
+                    .font(.body)
+                    .foregroundColor(rowState.originalText.isEmpty ? .secondary.opacity(0.5) : .primary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+                    .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
+                    .contentShape(Rectangle())
+                    .onTapGesture { rowState.editing = .original; focusedField = .original }
+                    .textSelection(.enabled)
             }
-            .frame(minHeight: 36)
-            .padding(8)
-            .background(RoundedRectangle(cornerRadius: 6).fill(Color.secondary.opacity(0.06)))
-            .textSelection(.enabled)
 
+            // 译文：展示态 or 编辑态
             if segment.translatedText != nil || !rowState.translatedText.isEmpty {
-                ZStack(alignment: .topLeading) {
-                    Text(rowState.translatedText.isEmpty ? " " : rowState.translatedText)
-                        .font(.body)
-                        .foregroundColor(.clear)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 8)
+                if rowState.editing == .translated {
                     TextEditor(text: $rowState.translatedText)
                         .font(.body).foregroundColor(.secondary)
                         .scrollContentBackground(.hidden)
+                        .scrollIndicators(.never)
+                        .scrollDisabled(true)
+                        .focused($focusedField, equals: .translated)
+                        .onExitCommand { commitAndExit() }
+                        .frame(minHeight: 36)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.08)))
                         .onChange(of: rowState.translatedText) { _, v in
-                            segment.translatedText = v.isEmpty ? nil : v
-                            onSave()
+                            segment.translatedText = v.isEmpty ? nil : v; onSave()
                         }
+                } else {
+                    Text(rowState.translatedText.isEmpty ? "点按输入译文" : rowState.translatedText)
+                        .font(.body)
+                        .foregroundColor(rowState.translatedText.isEmpty ? .secondary.opacity(0.5) : .secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(8)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.05)))
+                        .contentShape(Rectangle())
+                        .onTapGesture { rowState.editing = .translated; focusedField = .translated }
+                        .textSelection(.enabled)
                 }
-                .frame(minHeight: 36)
-                .padding(8)
-                .background(RoundedRectangle(cornerRadius: 6).fill(Color.accentColor.opacity(0.05)))
-                .textSelection(.enabled)
             }
         }
+        // 失焦时退出编辑并保存
+        .onChange(of: focusedField) { _, newField in
+            if newField == nil && rowState.editing != nil { commitAndExit() }
+        }
+    }
+
+    private func commitAndExit() {
+        segment.originalText = rowState.originalText
+        if !rowState.translatedText.isEmpty { segment.translatedText = rowState.translatedText }
+        onSave()
+        rowState.editing = nil
+        focusedField = nil
     }
 }
 
 final class MeetingSegmentRowState: ObservableObject {
+    enum EditingField: Hashable { case original, translated }
     @Published var originalText: String
     @Published var translatedText: String
+    @Published var editing: EditingField? = nil   // nil = 展示态
     init(original: String, translated: String) {
         originalText = original
         translatedText = translated
