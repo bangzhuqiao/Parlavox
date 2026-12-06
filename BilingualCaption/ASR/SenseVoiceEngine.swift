@@ -53,10 +53,12 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     private var watchdogTask: Task<Void, Never>?
     private var cachedModelPath = ""
     private var cachedTokensPath = ""
+    private var decodeStartDate: Date? = nil   // 必改三：看门狗按 decode 开始时间判定 wedge
 
     // Step 0 诊断（confirm 后 revert）
     private var lastEmitDate: Date? = nil
     private var feedCallCount = 0
+    private var lastFeedEnergy: Float = 0   // 必改二：heartbeat 附能量诊断
     // Step 0 诊断日志——写到 meetings 目录（与 meeting.json 同路径，绝对可写）
     static let svLogPath: String = {
         let support = FileManager.default
@@ -125,12 +127,18 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 10_000_000_000)   // 10s
                 guard let self, self.recognizer != nil else { break }
-                let gapMs = self.lastEmitDate
-                    .map { Int(-$0.timeIntervalSinceNow * 1000) } ?? Int.max
-                if svWatchdogShouldFire(gapMs: gapMs, isTranscribing: self.isTranscribing) {
-                    self.svLog("[SV-WD] watchdog fired gap=\(gapMs)ms—escalated: rebuild recognizer")
-                    self.rebuildRecognizer()   // 丢弃旧实例（可能卡死），重建新实例
+                // 必改三：按 decode 持续时间判定 wedge，不再用 Int.max 哨兵
+                // （Int.max 在 lastEmitDate=nil 时总命中，误杀健康首次 decode）
+                if svDecodeIsStuck(decodeStartDate: self.decodeStartDate, isTranscribing: self.isTranscribing) {
+                    self.svLog("[SV-WD] watchdog fired: decode stuck >10s—escalated: rebuild recognizer")
+                    self.rebuildRecognizer()
                     self.isTranscribing = false
+                    self.decodeStartDate = nil
+                }
+                // 仍打 gap 诊断日志（供分析，不再触发重建）
+                let gapMs = self.lastEmitDate.map { Int(-$0.timeIntervalSinceNow * 1000) } ?? -1
+                if gapMs > 10000 {
+                    self.svLog("[SV-WD] gap=\(gapMs)ms 录音中无 emit（诊断）")
                 }
             }
         }
@@ -170,17 +178,18 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     }
 
     func feed(audioBuffer buf: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
-        // 心跳（必改 2）：每 40 次 feed ≈ 10s，死窗期间采集链路是否还活
         feedCallCount += 1
-        if feedCallCount % 40 == 0 {
-            svLog("[SV-LOOP] heartbeat feed#\(feedCallCount) bufSamples=\(audioBuffer.count) isTranscribing=\(isTranscribing ? 1 : 0)")
-        }
-
         guard recognizer != nil,
               let channelData = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
 
         let samples = Array(UnsafeBufferPointer(start: channelData, count: Int(buf.frameLength)))
         let energy = samples.reduce(Float(0)) { $0 + $1 * $1 } / Float(samples.count)
+        lastFeedEnergy = energy   // 必改二：heartbeat 附能量诊断
+
+        // 必改二：heartbeat 加 speech/silence/energy，佐证"能量低于阈值"推断
+        if feedCallCount % 40 == 0 {
+            svLog("[SV-LOOP] heartbeat feed#\(feedCallCount) bufSamples=\(audioBuffer.count) isTranscribing=\(isTranscribing ? 1 : 0) speech=\(speechSampleCount) silence=\(silenceSampleCount) energy=\(String(format: "%.6f", lastFeedEnergy))")
+        }
 
         if sessionBaseMs < 0 { sessionBaseMs = max(0, absoluteStartMs - recordingStartMs) }
         audioBuffer.append(contentsOf: samples)
@@ -193,15 +202,18 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             speechSampleCount += samples.count
         }
 
-        guard speechSampleCount >= minSpeechSamples else { return }
-        // 必改 2：!isTranscribing 拆出单独 guard，让 feed-skip 可见
+        // 触发（VAD 守卫已删——speechSampleCount 守卫曾把 maxBuf/silence 两条路全堵死）
+        // VAD 只影响切分节奏，不充当点火闸门；buffer 状态直接驱动调度
         guard !isTranscribing else {
             svLog("[SV-LOOP] feed-skip isTranscribing=1 bufSamples=\(audioBuffer.count)")
             return
         }
-        if silenceSampleCount >= silenceSamplesNeeded || audioBuffer.count >= maxBufferSamples {
-            let reason = audioBuffer.count >= maxBufferSamples ? "maxBuf" : "silence"
-            svLog("[SV-LOOP] trigger reason=\(reason) bufSamples=\(audioBuffer.count)")
+        if let reason = svShouldTrigger(
+            silenceSampleCount: silenceSampleCount,
+            audioBufferCount: audioBuffer.count,
+            silenceSamplesNeeded: silenceSamplesNeeded,
+            maxBufferSamples: maxBufferSamples) {
+            svLog("[SV-LOOP] trigger reason=\(reason) bufSamples=\(audioBuffer.count) speech=\(speechSampleCount) energy=\(String(format: "%.6f", lastFeedEnergy))")
             await transcribeBuffer(isFinal: false)
         }
     }
@@ -257,11 +269,12 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         // 可见性依赖 decode-start/decode-end 两条日志夹断：若 decode 挂起，
         // 只会见到 decode-start 而不见 decode-end，且 heartbeat 继续——即冻结指纹。
         svLog("[SV-LOOP] decode-start samples=\(samples.count)")
-        let decodeStart = Date()
+        decodeStartDate = Date()   // 必改三：看门狗按此时间戳判定 wedge（now-start>10s）
         let result = await Task.detached(priority: .userInitiated) {
             rec.decode(samples: samples, sampleRate: 16000)
         }.value
-        let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
+        let decodeMs = Int(-(decodeStartDate?.timeIntervalSinceNow ?? 0) * 1000)
+        decodeStartDate = nil   // 正常完成，清除时间戳
 
         // 必改 1：decode-end 带原文内容（60 字截断），区分「真空串」vs「标签未剥离」
         let rawPreview  = String(result.text.prefix(60))
@@ -320,6 +333,28 @@ func svWatchdogShouldFire(gapMs: Int, isTranscribing: Bool, thresholdMs: Int = 1
 /// 预检通过（App bundle 自身有权）但 AVAudioEngine.inputNode 仍可能被 TCC 以 SIGABRT 终止。
 /// 修复四使这种情况变为「优雅 throws」而非「TCC 在引擎内部杀进程」，但不能完全消除 TCC 机制本身。
 /// 开发环境硬要求：从终端启动时须给该终端（如 Tabby）麦克风权限，或通过 open/访达启动。
+/// 触发条件纯函数（必改四）：VAD 守卫已删，buffer 状态直接驱动
+/// isTranscribing 由调用方先用 guard 过滤，此函数不含该检查——分离关注点，测试更清晰
+func svShouldTrigger(silenceSampleCount: Int,
+                     audioBufferCount: Int,
+                     isTranscribing: Bool = false,  // 供测试注入，生产代码调用时已被 guard 过滤
+                     silenceSamplesNeeded: Int = 48_000,
+                     maxBufferSamples: Int = 480_000) -> String? {
+    guard !isTranscribing else { return nil }
+    if audioBufferCount >= maxBufferSamples { return "maxBuf" }
+    if silenceSampleCount >= silenceSamplesNeeded { return "silence" }
+    return nil
+}
+
+/// 看门狗 wedge 判定（必改三）：按 decode 持续时间，替代 Int.max 哨兵
+/// decodeStartDate=nil = 未在 decode，返回 false
+func svDecodeIsStuck(decodeStartDate: Date?,
+                     isTranscribing: Bool,
+                     thresholdSeconds: Double = 10.0) -> Bool {
+    guard isTranscribing, let start = decodeStartDate else { return false }
+    return -start.timeIntervalSinceNow > thresholdSeconds
+}
+
 func svValidateMicStatus(_ status: AVAuthorizationStatus) throws {
     guard status != .denied && status != .restricted else {
         throw NSError(domain: "AudioCapture", code: 4,
