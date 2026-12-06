@@ -11,11 +11,14 @@ DMG_DIR     = dist
 
 .PHONY: build app dmg test clean help
 
-## 编译：仅产出裸二进制
+## 编译：仅产出裸二进制到 .build/release/
+## ⚠️  不更新 .app bundle，禁止用于运行验证；验证必须用 make app
 build:
 	swift build -c release 2>&1 | grep -E '(error:|warning:|Build complete|remark:)'
 
-## 打包：编译 + 组装 .app bundle + ad-hoc 签名
+## ✅ 唯一可信的验证构建目标：编译 + 组装 .app bundle + ad-hoc 签名
+## 通报"App 已重启"前必须附门禁：strings build/app/Parlavox.app/Contents/MacOS/BilingualCaption | grep "BilingualCaption/meetings"
+## 注：sv_debug.txt(12字) 因 Swift SSO 不进 strings 段；用 ≥15字 的长字面量替代（BilingualCaption/meetings=25字）
 app: build
 	@echo "→ 组装 .app bundle  v$(VERSION)…"
 	@rm -rf "$(APP_BUNDLE)"

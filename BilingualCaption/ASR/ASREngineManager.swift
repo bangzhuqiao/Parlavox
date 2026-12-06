@@ -392,8 +392,9 @@ final class ASREngineManager: ObservableObject {
         // Step 0 路由诊断（confirm 后 revert）
         let routeMsg = "[SV-ROUTE] preset=\(preset.id) asrEngine=\(preset.asrEngine) isAvailable=\(modelMgr.isAvailable) modelPath=\(modelMgr.modelPath)"
         NSLog("%@", routeMsg)
+        let svUrl = URL(fileURLWithPath: SenseVoiceEngine.svLogPath)
         if let data = (routeMsg + "\n").data(using: .utf8),
-           let fh = FileHandle(forWritingAtPath: SenseVoiceEngine.svLogPath) {
+           let fh = try? FileHandle(forUpdating: svUrl) {
             fh.seekToEndOfFile(); fh.write(data); try? fh.close()
         }
         if preset.asrEngine == .senseVoice && modelMgr.isAvailable {

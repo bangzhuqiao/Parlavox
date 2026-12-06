@@ -57,26 +57,30 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     // Step 0 诊断（confirm 后 revert）
     private var lastEmitDate: Date? = nil
     private var feedCallCount = 0
-    // Step 0 诊断日志——写 Application Support（POSIX open，最可靠）
+    // Step 0 诊断日志——写到 meetings 目录（与 meeting.json 同路径，绝对可写）
     static let svLogPath: String = {
-        let dir = FileManager.default
+        let support = FileManager.default
             .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("BilingualCaption", isDirectory: true).path
-        let path = (dir as NSString).appendingPathComponent("sv_debug.txt")
-        // POSIX 建文件（O_CREAT|O_TRUNC），绕过 Swift atomic-write 的 temp 文件问题
-        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
-        if fd >= 0 { Darwin.close(fd) }
-        NSLog("[SV-PATH] svLogPath=%@ fd=%d", path, fd)
-        return path
+        let dir = support.appendingPathComponent("BilingualCaption/meetings", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let url = dir.appendingPathComponent("sv_debug.txt")
+        // 每次启动清空
+        try? "".write(to: url, atomically: false, encoding: .utf8)
+        NSLog("[SV-PATH] svLogPath=%@", url.path)
+        return url.path
     }()
     private func svLog(_ msg: String) {
         NSLog("%@", msg)
-        let line = msg + "\n"
-        // POSIX append
-        let fd = Darwin.open(Self.svLogPath, O_WRONLY | O_APPEND | O_CREAT, 0o644)
-        if fd >= 0 {
-            _ = line.withCString { Darwin.write(fd, $0, strlen($0)) }
-            Darwin.close(fd)
+        guard let data = (msg + "\n").data(using: .utf8) else { return }
+        let url = URL(fileURLWithPath: Self.svLogPath)
+        // FileHandle forUpdating：既读又写，seekToEnd 后 append
+        if let fh = try? FileHandle(forUpdating: url) {
+            fh.seekToEndOfFile()
+            fh.write(data)
+            try? fh.close()
+        } else {
+            // 文件不存在时新建
+            try? data.write(to: url, options: [])
         }
     }
 
