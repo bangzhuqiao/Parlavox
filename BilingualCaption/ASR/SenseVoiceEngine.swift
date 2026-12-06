@@ -49,6 +49,10 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     private var isTranscribing = false
     private var accumulatedText = ""   // 跨段累积，mergeOverlap 去重
 
+    // Step 0 诊断（confirm 后 revert）
+    private var lastEmitDate: Date? = nil
+    private var feedCallCount = 0
+
     init(channel: ChannelType) {
         self.channel = channel
     }
@@ -73,16 +77,19 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             featConfig: sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80),
             modelConfig: modelConfig)
         recognizer = SherpaOnnxOfflineRecognizer(config: &config)
-        NSLog("[SenseVoice] 引擎就绪 (useITN=true)")
         audioBuffer = []
         accumulatedText = ""
         silenceSampleCount = 0
         speechSampleCount = 0
         totalSamplesReceived = 0
         sessionBaseMs = -1
+        lastEmitDate = nil   // 跨会话 gap 污染防护（可选项）
+        feedCallCount = 0
+        NSLog("[SV-LOOP] started model=%@ recognizer=%@", mPath, recognizer != nil ? "ok" : "NIL")
     }
 
     func stop() async {
+        NSLog("[SV-LOOP] stop-flush bufSamples=%d", audioBuffer.count)
         if !audioBuffer.isEmpty { await transcribeBuffer(isFinal: true) }
         recognizer = nil
         audioBuffer = []
@@ -90,6 +97,13 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     }
 
     func feed(audioBuffer buf: AVAudioPCMBuffer, absoluteStartMs: Int64) async {
+        // 心跳（必改 2）：每 40 次 feed ≈ 10s，死窗期间采集链路是否还活
+        feedCallCount += 1
+        if feedCallCount % 40 == 0 {
+            NSLog("[SV-LOOP] heartbeat feed#%d bufSamples=%d isTranscribing=%d",
+                  feedCallCount, audioBuffer.count, isTranscribing ? 1 : 0)
+        }
+
         guard recognizer != nil,
               let channelData = buf.floatChannelData?[0], buf.frameLength > 0 else { return }
 
@@ -107,8 +121,15 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             speechSampleCount += samples.count
         }
 
-        guard speechSampleCount >= minSpeechSamples, !isTranscribing else { return }
+        guard speechSampleCount >= minSpeechSamples else { return }
+        // 必改 2：!isTranscribing 拆出单独 guard，让 feed-skip 可见
+        guard !isTranscribing else {
+            NSLog("[SV-LOOP] feed-skip isTranscribing=1 bufSamples=%d", audioBuffer.count)
+            return
+        }
         if silenceSampleCount >= silenceSamplesNeeded || audioBuffer.count >= maxBufferSamples {
+            let reason = audioBuffer.count >= maxBufferSamples ? "maxBuf" : "silence"
+            NSLog("[SV-LOOP] trigger reason=%@ bufSamples=%d", reason, audioBuffer.count)
             await transcribeBuffer(isFinal: false)
         }
     }
@@ -121,8 +142,23 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
 
     private func transcribeBuffer(isFinal: Bool) async {
         guard let rec = recognizer, !audioBuffer.isEmpty else { return }
+
+        // [SV-LOOP] enter + [SV-WD] gap check（必改 1 & 可选项）
+        let enterDate = Date()
+        if let last = lastEmitDate {
+            let gapMs = Int(enterDate.timeIntervalSince(last) * 1000)
+            if gapMs >= 10000 {
+                NSLog("[SV-WD] gap=%dms 录音中无 emit（诊断日志，Step 0）", gapMs)
+            }
+        }
+        NSLog("[SV-LOOP] enter bufSamples=%d isFinal=%d", audioBuffer.count, isFinal ? 1 : 0)
+
         isTranscribing = true
-        defer { isTranscribing = false }
+        defer {
+            let exitMs = Int(Date().timeIntervalSince(enterDate) * 1000)
+            NSLog("[SV-LOOP] exit totalMs=%d", exitMs)
+            isTranscribing = false
+        }
 
         let samples = audioBuffer
         let startSample = totalSamplesReceived - samples.count
@@ -130,14 +166,31 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         audioBuffer = Array(samples.suffix(overlapSamples))
         speechSampleCount = 0
 
-        // 在 Task.detached 里做 CPU 密集转写，不阻塞 main actor
+        // 必改 3：decode 是 sherpa ONNX C++ binding，Swift 层无 throwing 声明；
+        // C++ 内部异常会变成 fatal error，Swift 无 catch 路径——已声明。
+        // 可见性依赖 decode-start/decode-end 两条日志夹断：若 decode 挂起，
+        // 只会见到 decode-start 而不见 decode-end，且 heartbeat 继续——即冻结指纹。
+        NSLog("[SV-LOOP] decode-start samples=%d", samples.count)
+        let decodeStart = Date()
         let result = await Task.detached(priority: .userInitiated) {
             rec.decode(samples: samples, sampleRate: 16000)
         }.value
+        let decodeMs = Int(Date().timeIntervalSince(decodeStart) * 1000)
 
-        var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        NSLog("[SV-C8] decode raw=『%@』 trimmed=『%@』 len=%d", result.text, text, text.count)  // C-8 探针，确认后 revert
-        guard !text.isEmpty else { return }
+        // 必改 1：decode-end 带原文内容（60 字截断），区分「真空串」vs「标签未剥离」
+        let rawPreview  = String(result.text.prefix(60))
+        let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimPreview = String(trimmed.prefix(60))
+        NSLog("[SV-LOOP] decode-end ms=%d rawChars=%d trimChars=%d raw60=『%@』 trim60=『%@』",
+              decodeMs, result.text.count, trimmed.count, rawPreview, trimPreview)
+
+        var text = trimmed
+        guard !text.isEmpty else {
+            // 必改 1：empty 分支带原文内容，明确是真空串
+            NSLog("[SV-ERR] empty-decode swallowed rawChars=%d raw60=『%@』",
+                  result.text.count, rawPreview)
+            return
+        }
 
         // mergeOverlap 去重（P0-A.3 标点容错版）
         if !accumulatedText.isEmpty {
@@ -153,11 +206,17 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             text: text,
             startMs: startMs,
             endMs:   endMs,
-            isPartial: false,
+            isPartial: false,   // SenseVoice 只产出 final（可选项：已标注 isFinal=false）
             confidence: nil,
             detectedLanguage: "zh",
             engine: engineName,
             channel: channel)
+
+        // 必改 1：[SV-EMIT] 带文字内容 + 距上次 emit 间隔
+        let gapSinceEmit = lastEmitDate.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1
+        NSLog("[SV-EMIT] final chars=%d gapMs=%d text60=『%@』",
+              text.count, gapSinceEmit, String(text.prefix(60)))
+        lastEmitDate = Date()
 
         await MainActor.run { [asr] in
             self.resultHandler?(asr)
