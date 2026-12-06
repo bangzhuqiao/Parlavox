@@ -191,9 +191,16 @@ final class MeetingLibrary: ObservableObject {
     /// diarization 必须等新路径返回后再派发，否则文件被移走会读空。
     @discardableResult
     func attachAudio(meetingId: UUID, fromPath path: String) -> String? {
-        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else { return nil }
+        // AUD-1: 每个失败分支补日志，消除静默点
+        guard let idx = meetings.firstIndex(where: { $0.id == meetingId }) else {
+            NSLog("[MeetingLibrary] attachAudio 失败：meetingId %@ 不在内存列表中", meetingId.uuidString)
+            return nil
+        }
         let src = URL(fileURLWithPath: path)
-        guard FileManager.default.fileExists(atPath: src.path) else { return nil }
+        guard FileManager.default.fileExists(atPath: src.path) else {
+            NSLog("[MeetingLibrary] attachAudio 失败：源文件不存在（guard 2 竞态？）路径=%@", path)
+            return nil
+        }
         let dest = audioURL(meetings[idx])
         do {
             if FileManager.default.fileExists(atPath: dest.path) {
@@ -736,6 +743,38 @@ final class MeetingLibrary: ObservableObject {
         // 更新列表（视图层 onChange(of: library.meetings) 会自动清理 selectedMeetingIds）
         meetings = alive.sorted { $0.date > $1.date }
         saveIndex()
+    }
+
+    /// AUD-1: 三标志一致性自检（文件实况 ↔ hasAudio/hasSummary/hasCorrected）
+    /// 在 migrateLegacyIfNeeded 之后调用，作为启动自愈的泛化版本。
+    func reconcileFileFlags() {
+        let fm = FileManager.default
+        var fixed = 0
+        for idx in meetings.indices where !meetings[idx].isDeleted {
+            var m = meetings[idx]
+            var changed = false
+            let dir = bundleDir(forMeeting: m)
+            // audio.wav
+            let audioOK = fm.fileExists(atPath: dir.appendingPathComponent("audio.wav").path)
+            if m.hasAudio != audioOK { m.hasAudio = audioOK; changed = true }
+            // summary.json
+            let summaryOK = fm.fileExists(atPath: dir.appendingPathComponent("summary.json").path)
+            if m.hasSummary != summaryOK { m.hasSummary = summaryOK; changed = true }
+            // corrected.json
+            let correctedOK = fm.fileExists(atPath: dir.appendingPathComponent("corrected.json").path)
+            if m.hasCorrected != correctedOK { m.hasCorrected = correctedOK; changed = true }
+            if changed {
+                meetings[idx] = m
+                saveMeetingMeta(m)
+                fixed += 1
+            }
+        }
+        if fixed > 0 {
+            saveIndex()
+            NSLog("[MeetingLibrary] 启动自检修复 %d 场会议标志位与文件实况不一致", fixed)
+        } else {
+            NSLog("[MeetingLibrary] 启动自检通过：0 场不一致")
+        }
     }
 
     private func saveFolders() {

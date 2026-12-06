@@ -1238,6 +1238,13 @@ struct MeetingDetailView: View {
                             .help("此会议无音频，无法运行声纹回填，手动消除提示")
                     }
                 }
+                // AUD-1: ② 绑会议 ID，只在对应详情页显示，不全局飘
+                if asrManager.audioArchiveFailedMeetingId == meeting.id {
+                    Text("音频归档失败").font(.caption2).foregroundColor(.red)
+                    Button("重试") { asrManager.retryAudioArchive() }
+                        .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                        .help("重新将录音文件归档进会议 bundle")
+                }
                 if meeting.isDeleted {
                     Image(systemName: "trash").foregroundColor(.red).font(.caption2)
                     Text("已删除").font(.caption2).foregroundColor(.red)

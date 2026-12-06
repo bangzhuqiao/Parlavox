@@ -44,7 +44,10 @@ struct BilingualCaptionApp: App {
                             // 后台静默下载 Small 模型（若未下载），仅在 tiny 已就绪后才启动
                             Task { ModelAutoUpgrade.shared.startIfNeeded() }
                             // 旧笔记/录音 → 会议聚合根 bundle 的一次性迁移（幂等，原件保留）
-                            Task { MeetingLibrary.shared.migrateLegacyIfNeeded() }
+                            Task {
+                                MeetingLibrary.shared.migrateLegacyIfNeeded()
+                                await MainActor.run { MeetingLibrary.shared.reconcileFileFlags() }  // AUD-1: 三标志一致性自检
+                            }
                             // 检测崩溃后遗留的 checkpoint，提示用户恢复
                             if let recovery = RecordingCheckpoint.shared.pendingRecovery {
                                 let alert = NSAlert()

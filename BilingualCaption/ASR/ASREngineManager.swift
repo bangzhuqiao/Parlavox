@@ -56,6 +56,11 @@ final class ASREngineManager: ObservableObject {
     @Published private(set) var diarizationCompleted = false   // D-3: 完成短暂显示后清零
     @Published private(set) var diarizationFailed = false       // D-3: 失败显示红色+重试
     private var retryGeneration = 0        // F-3: 代次隔离，防旧超时 Task 误判新回填
+
+    // AUD-1: 音频归档失败状态（②绑会议 ID，badge 只在对应详情页出现）
+    @Published private(set) var audioArchiveFailedMeetingId: UUID? = nil
+    private var pendingAudioArchivePath: String? = nil     // ①3次全败后保留路径供重试按钮使用
+    private var audioArchiveMeetingId: UUID? = nil         // 记录当前正在归档的会议 ID
     /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
     private(set) var currentMeetingId: UUID?
 
@@ -164,6 +169,69 @@ final class ASREngineManager: ObservableObject {
         debugLog.append("[\(time)] \(msg)")
         if debugLog.count > 50 { debugLog.removeFirst() }
         print("🔍 ASR:", msg)
+    }
+
+    // MARK: - AUD-1 音频归档（指数退避重试 + 失败非静默）
+
+    /// ③ 唯一归档入口：替换旧 attachAudioToCurrentMeeting 直接调用，消除双轨竞态。
+    /// 返回供声纹分离使用的路径（成功=bundle路径，失败=session路径兜底）。
+    func scheduleAudioArchive(from path: String) -> String {
+        guard let meetingId = currentMeetingId else {
+            NSLog("[ASREngineManager] 音频归档失败：会议 ID 为 nil（路径：%@）", path)
+            return path
+        }
+        // 同步首次尝试（guard 2 竞态：文件可能尚未 flush，2s 后重试大概率成功）
+        if let bundlePath = MeetingLibrary.shared.attachAudio(meetingId: meetingId, fromPath: path) {
+            log("音频归档成功 → \(bundlePath)")
+            audioArchiveFailedMeetingId = nil
+            pendingAudioArchivePath = nil
+            audioArchiveMeetingId = nil
+            return bundlePath
+        }
+        // 首次失败：非静默，启动重试
+        NSLog("[ASREngineManager] 音频首次归档失败，启动指数退避重试：%@", path)
+        pendingAudioArchivePath = path
+        audioArchiveMeetingId = meetingId
+        audioArchiveFailedMeetingId = meetingId
+        Task { @MainActor [weak self] in
+            await self?.archiveRetryLoop(path: path, meetingId: meetingId)
+        }
+        return path   // 暂时返回 session 路径供声纹分离使用
+    }
+
+    private func archiveRetryLoop(path: String, meetingId: UUID) async {
+        for delay: UInt64 in [2_000_000_000, 8_000_000_000, 30_000_000_000] {
+            try? await Task.sleep(nanoseconds: delay)
+            guard audioArchiveMeetingId == meetingId else { return }  // 被新录音取代
+            if let _ = MeetingLibrary.shared.attachAudio(meetingId: meetingId, fromPath: path) {
+                log("音频归档重试成功（延迟 \(delay/1_000_000_000)s）：\(path)")
+                audioArchiveFailedMeetingId = nil
+                pendingAudioArchivePath = nil
+                audioArchiveMeetingId = nil
+                return
+            }
+            NSLog("[ASREngineManager] 音频归档重试失败（延迟 %llus）：%@", delay/1_000_000_000, path)
+        }
+        log("音频归档 3 次重试全败，请检查存储空间或磁盘权限：\(path)")
+        // audioArchiveFailedMeetingId 保持，UI 显示失败 badge + 重试按钮
+    }
+
+    /// ① 用户点击「重试」按钮时调用；pendingAudioArchivePath 存有失败路径
+    func retryAudioArchive() {
+        guard let path = pendingAudioArchivePath,
+              let meetingId = audioArchiveMeetingId else { return }
+        audioArchiveFailedMeetingId = nil   // 临时清除，让 UI 不显示失败态
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            if let _ = MeetingLibrary.shared.attachAudio(meetingId: meetingId, fromPath: path) {
+                self.log("用户手动重试归档成功：\(path)")
+                self.pendingAudioArchivePath = nil
+                self.audioArchiveMeetingId = nil
+            } else {
+                NSLog("[ASREngineManager] 用户手动重试归档失败：%@", path)
+                self.audioArchiveFailedMeetingId = meetingId
+            }
+        }
     }
 
     // MARK: - SenseVoice 启动
@@ -681,12 +749,6 @@ final class ASREngineManager: ObservableObject {
 
     /// 录音文件就绪后归档进当前会议 bundle，返回 bundle 内新路径。
     /// diarization 必须用新路径——文件已被移动，旧路径读不到。
-    @discardableResult
-    func attachAudioToCurrentMeeting(from path: String) -> String? {
-        guard let meetingId = currentMeetingId else { return nil }
-        return MeetingLibrary.shared.attachAudio(meetingId: meetingId, fromPath: path)
-    }
-
     // MARK: - Public API
 
     func nextSpeaker() {
