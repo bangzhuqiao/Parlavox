@@ -126,6 +126,7 @@ final class ASREngineManager: ObservableObject {
 
     init() {
         ASREngineManager.shared = self
+        _ = SenseVoiceEngine.svLogPath   // Step 0: App 启动即建日志文件（confirm 后 revert）
         speakerTracker.onSpeakerChanged = { [weak self] name in
             self?.currentSpeaker = name
         }
@@ -238,8 +239,24 @@ final class ASREngineManager: ObservableObject {
     // MARK: - SenseVoice 启动
 
     private func startSenseVoice() async {
-        let sv = SenseVoiceEngine(channel: .local)
-        sv.recordingStartMs = recordingStartMs
+        let modelMgr = SenseVoiceModelManager.shared
+        // M-ACT：优先复用预热实例（首击零加载）；无预热实例则冷启动
+        let sv: SenseVoiceEngine
+        if let prewarmed = modelMgr.takePrewarmedEngine() {
+            sv = prewarmed
+            sv.resetSession(recordingStartMs: recordingStartMs)
+            log("SenseVoice 复用预热实例（首击零加载）✅")
+        } else {
+            sv = SenseVoiceEngine(channel: .local)
+            sv.recordingStartMs = recordingStartMs
+            do {
+                try await sv.start()
+            } catch {
+                log("SenseVoice 启动失败，降级 WhisperKit[\(currentPreset.whisperLanguage)]: \(error.localizedDescription)")
+                ensureWhisperLoaded()
+                return
+            }
+        }
         sv.onError = { [weak self] err in
             Task { @MainActor in self?.log("SenseVoice 错误: \(err)") }
         }
@@ -252,16 +269,9 @@ final class ASREngineManager: ObservableObject {
                 self.sfEngine?.resetUtterance(emitFinal: false)
             }
         }
-        do {
-            try await sv.start()
-            senseVoiceEngine = sv
-            actualFinalEngine = "SenseVoice-Small"   // R2b: 真实引擎置真
-        } catch {
-            // R6: 文件字节对但内容损坏/内存不足/recognizer 构造失败时降级 WhisperKit
-            log("SenseVoice 启动失败，降级 WhisperKit[\(currentPreset.whisperLanguage)]: \(error.localizedDescription)")
-            ensureWhisperLoaded()
-            // actualFinalEngine 由 ensureWhisperLoaded() 完成后在回调链中置真
-        }
+        senseVoiceEngine = sv
+        actualFinalEngine = "SenseVoice-Small"   // R2b: 真实引擎置真
+        // M-ACT：录音结束后后台重新预热（下次录音零加载）——在 stopRecording 路径触发
     }
 
     // MARK: - Engine Factories
@@ -379,6 +389,13 @@ final class ASREngineManager: ObservableObject {
 
         // Final 引擎路由（P0-B）：预设决定 SenseVoice 或 WhisperKit
         let modelMgr = SenseVoiceModelManager.shared
+        // Step 0 路由诊断（confirm 后 revert）
+        let routeMsg = "[SV-ROUTE] preset=\(preset.id) asrEngine=\(preset.asrEngine) isAvailable=\(modelMgr.isAvailable) modelPath=\(modelMgr.modelPath)"
+        NSLog("%@", routeMsg)
+        if let data = (routeMsg + "\n").data(using: .utf8),
+           let fh = FileHandle(forWritingAtPath: SenseVoiceEngine.svLogPath) {
+            fh.seekToEndOfFile(); fh.write(data); try? fh.close()
+        }
         if preset.asrEngine == .senseVoice && modelMgr.isAvailable {
             await startSenseVoice()
             log("SenseVoice 启动 ✅（模型: \(modelMgr.modelPath)）")
@@ -447,6 +464,8 @@ final class ASREngineManager: ObservableObject {
         // R5: SenseVoice stop() 内部 flush 完后再等一轮，
         // 否则 resultHandler Task 到达 MainActor 时 isRecording 已 false → guard 丢掉最后一句
         await senseVoiceEngine?.stop()
+        // M-ACT：录音结束后后台重新预热，下次录音首击零加载
+        if senseVoiceEngine != nil { SenseVoiceModelManager.shared.rewarmInBackground() }
         for _ in 0..<5 { try? await Task.sleep(nanoseconds: 40_000_000) }
 
         isRecording = false

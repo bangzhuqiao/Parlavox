@@ -52,6 +52,7 @@ enum SettingsKey: String {
 
     // MARK: - Download
     case hfMirrorURL             = "hfMirrorURL"
+    case svActiveModelId         = "svActiveModelId"   // M-ACT: 激活的 SenseVoice 模型目录名
 
     // MARK: - Scenario Preset
     case scenarioPresetId        = "scenarioPresetId"

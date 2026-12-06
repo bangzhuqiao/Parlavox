@@ -206,6 +206,20 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         resultHandler = handler
     }
 
+    // M-ACT：复用预热实例时重置录音会话状态（不重新加载 recognizer）
+    func resetSession(recordingStartMs: Int64) {
+        self.recordingStartMs = recordingStartMs
+        audioBuffer = []
+        accumulatedText = ""
+        silenceSampleCount = 0
+        speechSampleCount = 0
+        totalSamplesReceived = 0
+        sessionBaseMs = -1
+        lastEmitDate = nil
+        feedCallCount = 0
+        svLog("[SV-LOOP] session-reset recordingStartMs=\(recordingStartMs) (prewarmed reuse)")
+    }
+
     // MARK: - 转写
 
     private func transcribeBuffer(isFinal: Bool) async {
