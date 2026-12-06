@@ -21,7 +21,7 @@ final class ASREngineManager: ObservableObject {
         didSet { UserDefaults.standard.set(currentPreset.id, forKey: SettingsKey.scenarioPresetId.rawValue) }
     }
     @Published var currentSpeaker: String = "Speaker A"
-    /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待校正"），true=真实分人
+    /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待回填"），true=真实分人
     @Published var speakerCalibrated = false
     @Published var whisperLoaded = false
     /// 实际加载完成、正在干活的模型 id（状态栏必须显示这个，而不是设置里的"目标"值）
@@ -613,7 +613,7 @@ final class ASREngineManager: ObservableObject {
 
     func applyDiarizationResult(_ speakers: [SpeakerTurn]) {
         speakerTracker.applyDiarization(speakers: speakers, in: &segments)
-        speakerCalibrated = true   // 视图摘掉"待校正"，按真实说话人重新分块
+        speakerCalibrated = true   // 视图摘掉"待回填"，按真实说话人重新分块
         log("pyannote 完成，识别到 \(Set(speakers.map(\.label)).count) 个说话人")
         if let meetingId = currentMeetingId {
             MeetingLibrary.shared.updateTranscript(meetingId: meetingId, fromASR: segments)

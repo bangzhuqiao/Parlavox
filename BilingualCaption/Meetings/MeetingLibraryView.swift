@@ -739,7 +739,7 @@ struct MeetingRowButton: View {
                         Image(systemName: "note.text")
                     }
                     if meeting.hasTranscript && !meeting.speakerCalibrated {
-                        Text("待校正")
+                        Text("待回填")
                             .font(.caption2)
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Capsule().fill(Color.orange.opacity(0.15)))
@@ -1196,9 +1196,9 @@ struct MeetingDetailView: View {
 
                 Spacer()
 
-                // D-1: 待校正→待校正；C-4: 状态 chips 移到标题行右侧
+                // D-1: 待校准→待回填（声纹语境）；C-4: 状态 chips 移到标题行右侧
                 if meeting.hasTranscript && !meeting.speakerCalibrated {
-                    Text("待校正")
+                    Text("待回填")
                         .font(.caption2)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(Color.orange.opacity(0.15)))
