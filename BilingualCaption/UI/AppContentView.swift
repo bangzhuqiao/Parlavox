@@ -153,6 +153,7 @@ struct RecordingControlBar: View {
     @ObservedObject var captureManager: AudioCaptureManager
     @ObservedObject var asrManager: ASREngineManager
     @ObservedObject private var customerLibrary = CustomerLibrary.shared
+    @ObservedObject private var ollamaSettings = OllamaSettingsManager.shared
     @AppStorage("recording.customerId") private var selectedCustomerId: String = ""
 
     private var selectedCustomer: Customer? {
@@ -173,13 +174,67 @@ struct RecordingControlBar: View {
                         .font(.system(.body, design: .monospaced))
                         .foregroundColor(recColor)
 
+                    // ① 预设
                     Text(asrManager.currentPreset.displayName)
                         .font(.caption)
                         .padding(.horizontal, 8).padding(.vertical, 3)
                         .background(Capsule().fill(Color.accentColor.opacity(0.12)))
                         .foregroundColor(.accentColor)
 
-                    // C2: 读录音启动时的快照（asrManager.sessionCustomer），非 @AppStorage 当前值
+                    // ② actualFinalEngine（真实引擎，R6 降级时变琥珀色）
+                    let chipInfo = c3EngineChipInfo(
+                        preset: asrManager.currentPreset,
+                        actualFinalEngine: asrManager.actualFinalEngine,
+                        loadedModelName: asrManager.loadedModelName)
+                    if !chipInfo.label.isEmpty && chipInfo.label != "—" {
+                        let engColor = chipInfo.isDegraded
+                            ? Color(red: 0.78, green: 0.52, blue: 0.12)  // 琥珀，降级警示
+                            : Color.secondary
+                        Text(chipInfo.label)
+                            .font(.caption)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(engColor.opacity(0.12)))
+                            .foregroundColor(engColor)
+                    }
+
+                    // ③ 语言模式
+                    Text(c3LanguageMode(preset: asrManager.currentPreset))
+                        .font(.caption)
+                        .padding(.horizontal, 8).padding(.vertical, 3)
+                        .background(Capsule().fill(Color.secondary.opacity(0.1)))
+                        .foregroundColor(.secondary)
+
+                    // ④ 录音设备快照（CoreAudio，录音开始时读取，拔插后下次生效）
+                    if !captureManager.currentInputDeviceName.isEmpty
+                        && captureManager.currentInputDeviceName != "未知" {
+                        Text(captureManager.currentInputDeviceName)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.secondary.opacity(0.1)))
+                            .foregroundColor(.secondary)
+                    }
+
+                    // ⑤ 翻译模型（needsTranslation 时才显示）
+                    if asrManager.currentPreset.needsTranslation {
+                        Text(ollamaSettings.selectedModel)
+                            .font(.caption)
+                            .lineLimit(1)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.secondary.opacity(0.1)))
+                            .foregroundColor(.secondary)
+                    }
+
+                    // ⑥ 模型质量档（有值时显示）
+                    if !chipInfo.tier.isEmpty {
+                        Text(chipInfo.tier)
+                            .font(.caption)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Capsule().fill(Color.secondary.opacity(0.1)))
+                            .foregroundColor(.secondary)
+                    }
+
+                    // 客户快照（原 C2）
                     if let c = asrManager.sessionCustomer {
                         Text(c.name)
                             .font(.caption)
@@ -381,7 +436,15 @@ struct ModelStatusBar: View {
 
     @ViewBuilder
     private var whisperSection: some View {
-        if asrManager.whisperLoadFailed {
+        // C-3: SenseVoice 路由中——WhisperKit 选择器置灰，提示「当前由场景预设路由」
+        if asrManager.actualFinalEngine.hasPrefix("SenseVoice") {
+            HStack(spacing: 4) {
+                Image(systemName: "waveform").font(.caption2).foregroundStyle(.tertiary)
+                Text("SenseVoice 路由中").font(.caption2).foregroundStyle(.tertiary)
+            }
+            .padding(.horizontal, 8).padding(.vertical, 4)
+            .help("当前由场景预设路由至 SenseVoice，WhisperKit 选择器暂不可用")
+        } else if asrManager.whisperLoadFailed {
             // 失败态：整组就是一个重试按钮（Menu 标签里的子按钮接不到点击）
             Button { asrManager.retryWhisperLoad() } label: {
                 HStack(spacing: 4) {
@@ -534,4 +597,45 @@ struct ExportMenuButton: View {
             NSWorkspace.shared.open(url)
         }
     }
+}
+
+// MARK: - C-3 底栏状态映射纯函数（internal，供单测访问）
+
+/// 引擎 chip 信息：标签、是否降级、质量档
+func c3EngineChipInfo(preset: ScenarioProfile, actualFinalEngine: String, loadedModelName: String?)
+    -> (label: String, isDegraded: Bool, tier: String) {
+    guard !actualFinalEngine.isEmpty else { return ("—", false, "") }
+    if actualFinalEngine.hasPrefix("SenseVoice") {
+        return ("SenseVoice-Small", false, "int8")
+    }
+    // WhisperKit（正常或 R6 降级）
+    let isDegraded = preset.asrEngine == .senseVoice   // 预设应跑 SenseVoice 却跑了 WhisperKit
+    let short = c3WhisperModelShort(loadedModelName ?? "")
+    let label = isDegraded ? "已降级·WKit \(short)" : "WKit \(short)"
+    let tier  = c3ModelTier(loadedModelName ?? "")
+    return (label, isDegraded, tier)
+}
+
+/// 语言模式标签（auto/zh/en）
+func c3LanguageMode(preset: ScenarioProfile) -> String {
+    switch preset.id {
+    case "zh", "zh2en": return "zh"
+    case "en":          return "en"
+    case "mix":         return "auto"
+    default:            return preset.whisperLanguage
+    }
+}
+
+func c3WhisperModelShort(_ modelId: String) -> String {
+    if modelId.contains("large-v3") { return "LV3" }
+    if modelId.contains("turbo")    { return "Turbo" }
+    if modelId.contains("small")    { return "Small" }
+    if modelId.contains("tiny")     { return "Tiny" }
+    return modelId.isEmpty ? "—" : String(modelId.prefix(6))
+}
+
+func c3ModelTier(_ modelId: String) -> String {
+    if modelId.contains("int8") { return "int8" }
+    if modelId.contains("fp32") { return "fp32" }
+    return modelId.isEmpty ? "" : "fp16"
 }

@@ -4,11 +4,14 @@
 import AVFoundation
 import Foundation
 import Combine
+import CoreAudio
 
 @MainActor
 final class AudioCaptureManager: ObservableObject {
     @Published var isRecording = false
     @Published var recordingDuration: TimeInterval = 0
+    // C-3: 录音开始时快照当前输入设备名（macOS CoreAudio API，拔插后下次录音生效）
+    @Published private(set) var currentInputDeviceName: String = "未知"
 
     private let engine = AVAudioEngine()
     private var recordingStartDate: Date?
@@ -70,6 +73,7 @@ final class AudioCaptureManager: ObservableObject {
                           userInfo: [NSLocalizedDescriptionKey: "Cannot create audio converter"])
         }
 
+        currentInputDeviceName = Self.defaultInputDeviceName()  // C-3 快照
         _ = recorder.startSession(title: "会议")
         recordingStartDate = Date()
         let startMs = recordingStartMs
@@ -168,6 +172,32 @@ final class AudioCaptureManager: ObservableObject {
                 PyannoteService.shared.diarize(audioPath: diarPath, numSpeakers: nil)
             }
         }
+    }
+
+    // C-3: CoreAudio 读默认输入设备名（macOS 专用，非 AVAudioSession）
+    // 录音启动时调用一次做快照；拔插后下次录音生效
+    private static func defaultInputDeviceName() -> String {
+        var deviceID = AudioDeviceID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioDeviceID>.size)
+        var hwAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyDefaultInputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(
+            AudioObjectID(kAudioObjectSystemObject), &hwAddr, 0, nil, &size, &deviceID
+        ) == noErr, deviceID != kAudioObjectUnknown else { return "未知设备" }
+
+        var buf = [UInt8](repeating: 0, count: 256)
+        var nameSize = UInt32(buf.count)
+        var nameAddr = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyDeviceName,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let status = buf.withUnsafeMutableBufferPointer { ptr in
+            AudioObjectGetPropertyData(deviceID, &nameAddr, 0, nil, &nameSize, ptr.baseAddress!)
+        }
+        guard status == noErr else { return "未知设备" }
+        return String(bytes: buf.prefix(Int(nameSize)).filter { $0 != 0 }, encoding: .utf8) ?? "未知设备"
     }
 }
 
