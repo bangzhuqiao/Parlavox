@@ -166,8 +166,7 @@ final class SenseVoiceModelManager: ObservableObject {
             try await engine.start()
             prewarmedEngine = engine   // 保留预热实例，不丢弃
             modelState = .activated
-            UserDefaults.standard.set(Self.modelDirName,
-                                      forKey: SettingsKey.svActiveModelId.rawValue)
+            svWriteActiveModel(Self.modelDirName)   // 纯函数，可单独测试
             NSLog("[SenseVoice] 预热完成，实例已就绪（录音首击零加载）")
         } catch {
             prewarmedEngine = nil
@@ -191,9 +190,15 @@ final class SenseVoiceModelManager: ObservableObject {
     }
 }
 
-// MARK: - M-DL 纯函数（internal，供单测访问）
+// MARK: - M-DL / M-ACT 纯函数（internal，供单测访问）
 
 /// 下载完成字节校验——纯函数，可注入 fileSize 测试
 func svCheckDownloadValid(fileSize: Int64, expectedBytes: Int64) -> Bool {
     fileSize == expectedBytes
+}
+
+/// M-ACT 激活写入——纯函数，activate() 调用；测试可传 key 参数隔离 UserDefaults
+func svWriteActiveModel(_ modelDirName: String,
+                        to key: String = SettingsKey.svActiveModelId.rawValue) {
+    UserDefaults.standard.set(modelDirName, forKey: key)
 }

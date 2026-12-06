@@ -34,15 +34,13 @@ struct ModelManagerTests {
 
     // MARK: - M-ACT 激活指针持久化
 
-    @Test("激活后 svActiveModelId 写入 UserDefaults")
-    @MainActor
-    func activate_writesUserDefaults() {
-        let key = SettingsKey.svActiveModelId.rawValue
-        UserDefaults.standard.removeObject(forKey: key)
-        defer { UserDefaults.standard.removeObject(forKey: key) }
+    @Test("svWriteActiveModel 写入正确 key 和 modelDirName（隔离 key，不污染生产 UserDefaults）")
+    func writeActiveModel_setsCorrectValue() {
+        let isolatedKey = "test.svActiveModelId.\(UUID().uuidString)"
+        defer { UserDefaults.standard.removeObject(forKey: isolatedKey) }
 
-        // 模拟激活写入（不加载 239MB 模型；验证 key 语义正确）
-        UserDefaults.standard.set(SenseVoiceModelManager.modelDirName, forKey: key)
-        #expect(UserDefaults.standard.string(forKey: key) == SenseVoiceModelManager.modelDirName)
+        // 调用生产函数，注入隔离 key（activate() 内部走同一函数）
+        svWriteActiveModel(SenseVoiceModelManager.modelDirName, to: isolatedKey)
+        #expect(UserDefaults.standard.string(forKey: isolatedKey) == SenseVoiceModelManager.modelDirName)
     }
 }
