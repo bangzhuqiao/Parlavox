@@ -188,11 +188,12 @@ final class ASREngineManager: ObservableObject {
             audioArchiveMeetingId = nil
             return bundlePath
         }
-        // 首次失败：非静默，启动重试
+        // 首次失败：静默启动重试（guard 2 竞态 2s 后大概率成功，不假警报）
+        // badge 只在 3 次全败后显示，见 archiveRetryLoop
         NSLog("[ASREngineManager] 音频首次归档失败，启动指数退避重试：%@", path)
         pendingAudioArchivePath = path
         audioArchiveMeetingId = meetingId
-        audioArchiveFailedMeetingId = meetingId
+        // audioArchiveFailedMeetingId 暂不置位，等重试全败再显示 badge
         Task { @MainActor [weak self] in
             await self?.archiveRetryLoop(path: path, meetingId: meetingId)
         }
@@ -213,7 +214,7 @@ final class ASREngineManager: ObservableObject {
             NSLog("[ASREngineManager] 音频归档重试失败（延迟 %llus）：%@", delay/1_000_000_000, path)
         }
         log("音频归档 3 次重试全败，请检查存储空间或磁盘权限：\(path)")
-        // audioArchiveFailedMeetingId 保持，UI 显示失败 badge + 重试按钮
+        audioArchiveFailedMeetingId = meetingId   // 三败才显示 badge，避免竞态假警报
     }
 
     /// ① 用户点击「重试」按钮时调用；pendingAudioArchivePath 存有失败路径

@@ -745,24 +745,27 @@ final class MeetingLibrary: ObservableObject {
         saveIndex()
     }
 
+    /// AUD-1: 检测 bundle 内三个文件的存在状态（纯函数，可 mirror 测试）
+    static func detectFileFlags(bundleDir: URL) -> (hasAudio: Bool, hasSummary: Bool, hasCorrected: Bool) {
+        let fm = FileManager.default
+        return (
+            fm.fileExists(atPath: bundleDir.appendingPathComponent("audio.wav").path),
+            fm.fileExists(atPath: bundleDir.appendingPathComponent("summary.json").path),
+            fm.fileExists(atPath: bundleDir.appendingPathComponent("corrected.json").path)
+        )
+    }
+
     /// AUD-1: 三标志一致性自检（文件实况 ↔ hasAudio/hasSummary/hasCorrected）
     /// 在 migrateLegacyIfNeeded 之后调用，作为启动自愈的泛化版本。
     func reconcileFileFlags() {
-        let fm = FileManager.default
         var fixed = 0
         for idx in meetings.indices where !meetings[idx].isDeleted {
             var m = meetings[idx]
+            let flags = Self.detectFileFlags(bundleDir: bundleDir(forMeeting: m))
             var changed = false
-            let dir = bundleDir(forMeeting: m)
-            // audio.wav
-            let audioOK = fm.fileExists(atPath: dir.appendingPathComponent("audio.wav").path)
-            if m.hasAudio != audioOK { m.hasAudio = audioOK; changed = true }
-            // summary.json
-            let summaryOK = fm.fileExists(atPath: dir.appendingPathComponent("summary.json").path)
-            if m.hasSummary != summaryOK { m.hasSummary = summaryOK; changed = true }
-            // corrected.json
-            let correctedOK = fm.fileExists(atPath: dir.appendingPathComponent("corrected.json").path)
-            if m.hasCorrected != correctedOK { m.hasCorrected = correctedOK; changed = true }
+            if m.hasAudio    != flags.hasAudio    { m.hasAudio    = flags.hasAudio;    changed = true }
+            if m.hasSummary  != flags.hasSummary  { m.hasSummary  = flags.hasSummary;  changed = true }
+            if m.hasCorrected != flags.hasCorrected { m.hasCorrected = flags.hasCorrected; changed = true }
             if changed {
                 meetings[idx] = m
                 saveMeetingMeta(m)
