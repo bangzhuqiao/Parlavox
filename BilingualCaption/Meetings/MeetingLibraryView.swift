@@ -1078,6 +1078,76 @@ struct CustomerInsightView: View {
     }
 }
 
+// MARK: - UX-5 Tab 级复制/导出纯函数（mirror 测试覆盖）
+
+/// 给定 tab 返回可复制文本（nil = 无内容或不支持复制）
+@MainActor
+func tabCopyText(tab: MeetingDetailState.Tab, meeting: Meeting, library: MeetingLibrary) -> String? {
+    switch tab {
+    case .transcript:
+        guard meeting.hasTranscript else { return nil }
+        return library.loadTranscript(meetingId: meeting.id)
+            .filter { !$0.originalText.isEmpty }
+            .map { s in
+                var line = s.originalText
+                if let t = s.translatedText, !t.isEmpty { line += "\n\(t)" }
+                return line
+            }.joined(separator: "\n\n")
+    case .corrected:
+        guard meeting.hasCorrected else { return nil }
+        return library.loadCorrected(meetingId: meeting.id)
+            .filter { !$0.originalText.isEmpty }
+            .map { seg in
+                var line = seg.originalText
+                if let t = seg.translatedText, !t.isEmpty { line += "\n\(t)" }
+                return line
+            }.joined(separator: "\n\n")
+    case .note:
+        let note = library.loadUserNote(meetingId: meeting.id)
+        return note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : note
+    case .summary:
+        guard meeting.hasSummary else { return nil }
+        let summaries = library.loadSummaries(meetingId: meeting.id)
+        guard !summaries.isEmpty else { return nil }
+        return summaries.sorted { $0.key < $1.key }
+            .map { "## \($0.key)\n\($0.value)" }.joined(separator: "\n\n")
+    case .audio:
+        return nil
+    }
+}
+
+/// 给定 tab 返回 SRT 文本（nil = 不支持 SRT 或无内容）
+@MainActor
+func tabSRTText(tab: MeetingDetailState.Tab, meeting: Meeting, library: MeetingLibrary) -> String? {
+    let segments: [NoteSegment]
+    switch tab {
+    case .transcript:
+        guard meeting.hasTranscript else { return nil }
+        segments = library.loadTranscript(meetingId: meeting.id)
+    case .corrected:
+        guard meeting.hasCorrected else { return nil }
+        segments = library.loadCorrected(meetingId: meeting.id)
+    default: return nil
+    }
+    return ExportManager.exportSRT(segments: segments.map {
+        TranscriptSegment(channel: .local, type: .final,
+                          absoluteStartMs: $0.timestampMs, absoluteEndMs: $0.timestampMs,
+                          originalText: $0.originalText, translatedText: $0.translatedText,
+                          speakerLabel: $0.speaker, asrEngine: "meeting")
+    })
+}
+
+/// 禁用原因文案（nil = 可用）
+func tabDisableReason(tab: MeetingDetailState.Tab, meeting: Meeting) -> String? {
+    switch tab {
+    case .transcript:  return meeting.hasTranscript ? nil : "暂无转写内容"
+    case .corrected:   return meeting.hasCorrected  ? nil : "尚未完成离线校正"
+    case .note:        return nil   // 空手记时 tabCopyText 返回 nil 自然禁用
+    case .summary:     return meeting.hasSummary    ? nil : "总结尚未生成"
+    case .audio:       return meeting.hasAudio      ? nil : "音频文件不存在"
+    }
+}
+
 struct MeetingDetailView: View {
     let meeting: Meeting
     @ObservedObject var library: MeetingLibrary
@@ -1171,8 +1241,8 @@ struct MeetingDetailView: View {
 
                 Spacer()
 
-                // 显示模式迷你控件：仅转写 Tab 可见，small 尺寸与主 Tab 拉开视觉权重
-                if s.activeTab == .transcript {
+                // 逐段/按发言人：转写 + 校正版均有效（UX-5 顺手治理：不再只限转写 tab）
+                if s.activeTab == .transcript || s.activeTab == .corrected {
                     Picker("", selection: $s.transcriptViewMode) {
                         ForEach(MeetingDetailState.TranscriptViewMode.allCases, id: \.self) {
                             Text($0.rawValue).tag($0)
@@ -1183,6 +1253,9 @@ struct MeetingDetailView: View {
                     .frame(width: 140)
                     .help("「逐段」原始分段；「按发言人」连续同一说话人合并显示（不改数据）")
                 }
+
+                // 复制/导出：跟随激活 tab（UX-5）
+                tabExportMenu
             }
             .padding(.horizontal, 20).padding(.bottom, 10)
 
@@ -1212,23 +1285,7 @@ struct MeetingDetailView: View {
         }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(library.buildMarkdown(for: meeting), forType: .string)
-                    s.copied = true
-                    Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
-                } label: {
-                    Label(s.copied ? "已复制" : "复制全文",
-                          systemImage: s.copied ? "checkmark.circle.fill" : "doc.on.doc")
-                        .foregroundColor(s.copied ? .green : nil)
-                }
-
-                Menu {
-                    ForEach(MeetingLibrary.MeetingExportFormat.allCases) { fmt in
-                        Button(fmt.displayName) { library.exportMeeting(meeting, format: fmt) }
-                    }
-                } label: { Label("导出", systemImage: "square.and.arrow.up") }
-
+                // 复制/导出已迁至选项卡行右侧（UX-5），此处只保留会议级操作
                 if !library.folders.isEmpty {
                     Menu {
                         Button("未分类") { library.moveMeeting(meeting.id, toFolder: nil) }
@@ -1274,6 +1331,110 @@ struct MeetingDetailView: View {
 
     /// 消费搜索跳转意图：切 Tab + 记录目标段 + 代次自增（同段重复点击也能再触发），最后回调置 nil。
     /// 跳转一律落到「逐段」模式：滚动锚点与原始段索引一致，「按发言人」合并视图下索引空间不同。
+    // MARK: - UX-5 Tab 级复制/导出 Menu
+
+    @ViewBuilder private var tabExportMenu: some View {
+        let copyText = tabCopyText(tab: s.activeTab, meeting: meeting, library: library)
+        let srtText  = tabSRTText(tab: s.activeTab, meeting: meeting, library: library)
+        let reason   = tabDisableReason(tab: s.activeTab, meeting: meeting)
+
+        Menu {
+            // ── 复制 ──────────────────────────────
+            if s.activeTab != .audio {
+                if let text = copyText {
+                    Button("复制\(s.activeTab.rawValue)") {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        s.copied = true
+                        Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
+                    }
+                } else {
+                    Button("复制\(s.activeTab.rawValue)（\(reason ?? "无内容")）") {}
+                        .disabled(true)
+                }
+                Divider()
+            }
+
+            // ── 导出 ──────────────────────────────
+            switch s.activeTab {
+            case .transcript, .corrected:
+                if copyText != nil {
+                    Button("导出 Markdown (.md)") { tabExportFile(format: .markdown) }
+                    Button("导出字幕 (.srt)") { tabExportFile(format: .srt) }
+                } else {
+                    Button("导出（\(reason ?? "无内容")）") {}.disabled(true)
+                }
+            case .note:
+                if let text = copyText {
+                    Button("导出手记 (.md)") { tabSaveText(text, name: "\(meeting.title)-手记.md") }
+                } else {
+                    Button("导出（手记为空）") {}.disabled(true)
+                }
+            case .summary:
+                if let text = copyText {
+                    Button("导出总结 (.md)") { tabSaveText(text, name: "\(meeting.title)-总结.md") }
+                } else {
+                    Button("导出（\(reason ?? "总结未生成")）") {}.disabled(true)
+                }
+            case .audio:
+                Button("导出音频文件（.wav）") {
+                    NSWorkspace.shared.activateFileViewerSelecting([library.audioURL(meeting)])
+                }
+                .disabled(!meeting.hasAudio)
+                if let r = reason { Button("（\(r)）") {}.disabled(true) }
+            }
+        } label: {
+            Label(s.copied ? "已复制 ✓" : "导出",
+                  systemImage: s.copied ? "checkmark.circle.fill" : "square.and.arrow.up")
+                .foregroundColor(s.copied ? .green : nil)
+        }
+        // ⌘⇧C: 复制当前 tab（TextEditor 有焦点时，系统会优先处理 ⌘C，⌘⇧C 非标准文本快捷键不劫持）
+        .background(
+            Button("") {
+                if let text = tabCopyText(tab: s.activeTab, meeting: meeting, library: library) {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(text, forType: .string)
+                    s.copied = true
+                    Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
+                }
+            }
+            .keyboardShortcut("c", modifiers: [.command, .shift])
+            .opacity(0)
+        )
+    }
+
+    private func tabExportFile(format: MeetingLibrary.MeetingExportFormat) {
+        switch s.activeTab {
+        case .transcript:
+            library.exportMeeting(meeting, format: format)
+        case .corrected:
+            let segs = library.loadCorrected(meetingId: meeting.id).map {
+                TranscriptSegment(channel: .local, type: .final,
+                                  absoluteStartMs: $0.timestampMs, absoluteEndMs: $0.timestampMs,
+                                  originalText: $0.originalText, translatedText: $0.translatedText,
+                                  speakerLabel: $0.speaker, asrEngine: "corrected")
+            }
+            let content: String
+            switch format {
+            case .markdown: content = tabCopyText(tab: .corrected, meeting: meeting, library: library) ?? ""
+            case .srt:      content = ExportManager.exportSRT(segments: segs)
+            case .csv:      content = ExportManager.exportCSV(segments: segs)
+            }
+            tabSaveText(content, name: "\(meeting.title)-校正版.\(format.rawValue)")
+        default: break
+        }
+    }
+
+    private func tabSaveText(_ content: String, name: String) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = name
+        panel.begin { result in
+            guard result == .OK, let url = panel.url else { return }
+            try? content.write(to: url, atomically: true, encoding: .utf8)
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     private func consumeJumpIntent() {
         guard let tab = jumpTab else { return }
         s.activeTab = tab

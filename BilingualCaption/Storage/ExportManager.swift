@@ -46,7 +46,7 @@ final class ExportManager {
         return url
     }
 
-    private static func srtTime(_ ms: Int64) -> String {
+    static func srtTime(_ ms: Int64) -> String {   // internal（非 private）供 mirror 测试
         let t = max(0, ms)
         let h = t / 3_600_000; let m = (t % 3_600_000) / 60_000
         let s = (t % 60_000) / 1_000; let ms2 = t % 1_000
