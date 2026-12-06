@@ -55,6 +55,7 @@ final class ASREngineManager: ObservableObject {
     @Published private(set) var diarizationRetryInProgress = false
     @Published private(set) var diarizationCompleted = false   // D-3: 完成短暂显示后清零
     @Published private(set) var diarizationFailed = false       // D-3: 失败显示红色+重试
+    private var retryGeneration = 0        // F-3: 代次隔离，防旧超时 Task 误判新回填
     /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
     private(set) var currentMeetingId: UUID?
 
@@ -630,13 +631,16 @@ final class ASREngineManager: ObservableObject {
         diarizationRetryInProgress = true
         diarizationCompleted = false
         diarizationFailed = false
+        retryGeneration += 1               // F-3: 新代次
+        let gen = retryGeneration
         expectDiarization(for: audioPath)
         SpeakerKitService.shared.diarize(audioPath: audioPath)
-        // D-3: 120s 超时防无限转圈
+        // D-3: 120s 超时防无限转圈；F-3: 比对代次防旧 Task 误判新回填
         Task { [weak self] in
             try? await Task.sleep(nanoseconds: 120_000_000_000)
             await MainActor.run {
-                guard let self, self.diarizationRetryInProgress, !self.diarizationCompleted else { return }
+                guard let self, self.retryGeneration == gen,
+                      self.diarizationRetryInProgress, !self.diarizationCompleted else { return }
                 self.diarizationRetryInProgress = false
                 self.diarizationFailed = true
                 self.log("回填超时（120s），请检查声纹模型或重试")

@@ -1205,20 +1205,19 @@ struct MeetingDetailView: View {
                         .foregroundColor(.orange)
                         .help("说话人标签来自停顿启发式；声纹回填后自动转为真实分人")
                     if meeting.hasAudio {
+                        // F-2: 终态优先（inProgress 置 false 与 failed/completed 同一瞬间，必须先判终态）
                         if asrManager.diarizationRetryInProgress {
                             ProgressView().controlSize(.small).scaleEffect(0.7)
-                            if asrManager.diarizationFailed {
-                                Text("回填失败").font(.caption2).foregroundColor(.orange)
-                                Button("重试") {
-                                    if let path = library.audioPathForDiarizationRetry(meetingId: meeting.id) {
-                                        asrManager.retryDiarization(forMeeting: meeting.id, audioPath: path)
-                                    }
-                                }.font(.caption2).buttonStyle(.bordered).controlSize(.mini)
-                            } else if asrManager.diarizationCompleted {
-                                Text("✓ 回填完成").font(.caption2).foregroundColor(.green)
-                            } else {
-                                Text("回填中…").font(.caption2)
-                            }
+                            Text("回填中…").font(.caption2)
+                        } else if asrManager.diarizationFailed {
+                            Text("回填失败").font(.caption2).foregroundColor(.orange)
+                            Button("重试") {
+                                if let path = library.audioPathForDiarizationRetry(meetingId: meeting.id) {
+                                    asrManager.retryDiarization(forMeeting: meeting.id, audioPath: path)
+                                }
+                            }.font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                        } else if asrManager.diarizationCompleted {
+                            Text("✓ 回填完成").font(.caption2).foregroundColor(.green)
                         } else {
                             Button("重试回填") {
                                 guard SpeakerKitService.shared.isReady else {
@@ -1264,17 +1263,13 @@ struct MeetingDetailView: View {
 
             // C-6: Tab 行（含灰点状态标记）+ C-2 拆分复制/导出 + C-7 视觉收尾
             HStack(spacing: 8) {
-                // C-6: 自定义 Tab picker 加灰点
+                // C-6: Tab picker 圆点用 Text+ 拼接（F-1 修复：HStack 会被 segmented Picker 拆平导致选项错乱）
                 Picker("", selection: $s.activeTab) {
                     ForEach(MeetingDetailState.Tab.allCases, id: \.self) { tab in
-                        HStack(spacing: 3) {
-                            Text(tab.rawValue)
-                            if tabNeedsDot(tab: tab, meeting: meeting) {
-                                Image(systemName: "circle.fill")
-                                    .font(.system(size: 5))
-                                    .foregroundColor(.secondary.opacity(0.6))
-                            }
-                        }.tag(tab)
+                        (Text(tab.rawValue) + (tabNeedsDot(tab: tab, meeting: meeting)
+                            ? Text(" ●").font(.system(size: 7)).foregroundColor(.secondary.opacity(0.6))
+                            : Text("")))
+                        .tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -1295,7 +1290,7 @@ struct MeetingDetailView: View {
                         .foregroundColor(s.copied ? .green : nil)
                 }
                 .buttonStyle(.plain)
-                .disabled(tabCopyText(tab: s.activeTab, meeting: meeting, library: library) == nil && s.activeTab != .audio)
+                .disabled(tabCopyText(tab: s.activeTab, meeting: meeting, library: library) == nil)  // F-4: 音频 Tab 也正确 disable
                 .help("复制当前标签页 ⌘⇧C")
                 .background(
                     Button("") {

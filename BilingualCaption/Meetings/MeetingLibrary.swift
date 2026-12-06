@@ -322,7 +322,7 @@ final class MeetingLibrary: ObservableObject {
 
     /// 按发言人整理：连续同说话人合并成整段。overwrite=false 生成副本会议，原件保留。
     @discardableResult
-    /// 文件转写等无音频回填路径的会议：手动消除「待校准」徽章。
+    /// 文件转写等无音频回填路径的会议：手动消除「待校正」徽章。
     func dismissCalibrationBadge(meetingId: UUID) {
         markSpeakerCalibrated(meetingId)
     }
@@ -819,7 +819,7 @@ extension MeetingLibrary {
                     deletedAt: note.deletedAt,
                     hasTranscript: true,
                     hasUserNote: !(note.aiSummary ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                    speakerCalibrated: true,   // 迁移数据视为已整理过，不再显示"待校准"
+                    speakerCalibrated: true,   // 迁移数据视为已整理过，不再显示"待校正"
                     source: note.sessionPath != nil ? MeetingSource.recording : MeetingSource.noteMigration,
                     segmentCount: note.segments.count
                 )
