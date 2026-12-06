@@ -23,27 +23,30 @@ struct BottomBarTests {
         #expect(tier == "int8")
     }
 
-    @Test("mix 预设 R6 降级至 WhisperKit：isDegraded=true，标签含「已降级」")
+    @Test("mix 预设 R6 降级至 WhisperKit：isDegraded=true，标签从 actualFinalEngine 括号内读真实模型")
     func engineChip_mix_degraded_to_whisper() {
         let preset = ScenarioProfile.preset(id: "mix")  // asrEngine=.senseVoice
+        // actualFinalEngine 格式：ASREngineManager R2b 置真为 "WhisperKit(model-id)"
         let (label, isDegraded, tier) = c3EngineChipInfo(
             preset: preset,
-            actualFinalEngine: "WhisperKit",
-            loadedModelName: "openai_whisper-large-v3")
+            actualFinalEngine: "WhisperKit(openai_whisper-small)",
+            loadedModelName: nil)   // loadedModelName 不参与文案生成（红旗修复后）
         #expect(isDegraded == true)
         #expect(label.contains("已降级"))
+        #expect(label.contains("Small"))   // 从 actualFinalEngine 解析，不硬编码 LV3
         #expect(tier == "fp16")
     }
 
-    @Test("en 预设正常 WhisperKit：非降级")
+    @Test("en 预设正常 WhisperKit：非降级，模型名从 actualFinalEngine 括号内读取")
     func engineChip_en_normal_whisper() {
         let preset = ScenarioProfile.preset(id: "en")   // asrEngine=.whisperKit
         let (label, isDegraded, _) = c3EngineChipInfo(
             preset: preset,
-            actualFinalEngine: "WhisperKit",
-            loadedModelName: "openai_whisper-small")
+            actualFinalEngine: "WhisperKit(openai_whisper-small)",
+            loadedModelName: nil)
         #expect(isDegraded == false)
         #expect(label.contains("WKit"))
+        #expect(label.contains("Small"))
     }
 
     @Test("actualFinalEngine 空（非录音中）：label=—")

@@ -602,6 +602,7 @@ struct ExportMenuButton: View {
 // MARK: - C-3 底栏状态映射纯函数（internal，供单测访问）
 
 /// 引擎 chip 信息：标签、是否降级、质量档
+/// actualFinalEngine 格式："SenseVoice-Small" 或 "WhisperKit(model-id)"（ASREngineManager R2b 置真）
 func c3EngineChipInfo(preset: ScenarioProfile, actualFinalEngine: String, loadedModelName: String?)
     -> (label: String, isDegraded: Bool, tier: String) {
     guard !actualFinalEngine.isEmpty else { return ("—", false, "") }
@@ -610,9 +611,19 @@ func c3EngineChipInfo(preset: ScenarioProfile, actualFinalEngine: String, loaded
     }
     // WhisperKit（正常或 R6 降级）
     let isDegraded = preset.asrEngine == .senseVoice   // 预设应跑 SenseVoice 却跑了 WhisperKit
-    let short = c3WhisperModelShort(loadedModelName ?? "")
+    // 从 actualFinalEngine 括号内解析真实 model-id（格式：WhisperKit(model-id)）
+    // 不依赖 loadedModelName——避免 loadedModelName 时序不对时报出不存在的模型名
+    let modelId: String = {
+        if let start = actualFinalEngine.firstIndex(of: "("),
+           let end = actualFinalEngine.lastIndex(of: ")"),
+           start < end {
+            return String(actualFinalEngine[actualFinalEngine.index(after: start)..<end])
+        }
+        return loadedModelName ?? ""   // 兜底：格式不含括号时退化
+    }()
+    let short = c3WhisperModelShort(modelId)
     let label = isDegraded ? "已降级·WKit \(short)" : "WKit \(short)"
-    let tier  = c3ModelTier(loadedModelName ?? "")
+    let tier  = c3ModelTier(modelId)
     return (label, isDegraded, tier)
 }
 
