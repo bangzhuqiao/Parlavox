@@ -49,9 +49,36 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
     private var isTranscribing = false
     private var accumulatedText = ""   // 跨段累积，mergeOverlap 去重
 
+    // Step 1：看门狗 & 路径缓存（watchdog 重建 recognizer 时用，不再访问 @MainActor modelManager）
+    private var watchdogTask: Task<Void, Never>?
+    private var cachedModelPath = ""
+    private var cachedTokensPath = ""
+
     // Step 0 诊断（confirm 后 revert）
     private var lastEmitDate: Date? = nil
     private var feedCallCount = 0
+    // Step 0 诊断日志——写 Application Support（POSIX open，最可靠）
+    static let svLogPath: String = {
+        let dir = FileManager.default
+            .urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("BilingualCaption", isDirectory: true).path
+        let path = (dir as NSString).appendingPathComponent("sv_debug.txt")
+        // POSIX 建文件（O_CREAT|O_TRUNC），绕过 Swift atomic-write 的 temp 文件问题
+        let fd = Darwin.open(path, O_WRONLY | O_CREAT | O_TRUNC, 0o644)
+        if fd >= 0 { Darwin.close(fd) }
+        NSLog("[SV-PATH] svLogPath=%@ fd=%d", path, fd)
+        return path
+    }()
+    private func svLog(_ msg: String) {
+        NSLog("%@", msg)
+        let line = msg + "\n"
+        // POSIX append
+        let fd = Darwin.open(Self.svLogPath, O_WRONLY | O_APPEND | O_CREAT, 0o644)
+        if fd >= 0 {
+            _ = line.withCString { Darwin.write(fd, $0, strlen($0)) }
+            Darwin.close(fd)
+        }
+    }
 
     init(channel: ChannelType) {
         self.channel = channel
@@ -77,19 +104,61 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
             featConfig: sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80),
             modelConfig: modelConfig)
         recognizer = SherpaOnnxOfflineRecognizer(config: &config)
+        cachedModelPath = mPath    // Step 1: 看门狗重建 recognizer 时复用，不再访问 @MainActor
+        cachedTokensPath = tPath
         audioBuffer = []
         accumulatedText = ""
         silenceSampleCount = 0
         speechSampleCount = 0
         totalSamplesReceived = 0
         sessionBaseMs = -1
-        lastEmitDate = nil   // 跨会话 gap 污染防护（可选项）
+        lastEmitDate = nil
         feedCallCount = 0
-        NSLog("[SV-LOOP] started model=%@ recognizer=%@", mPath, recognizer != nil ? "ok" : "NIL")
+        svLog("[SV-LOOP] started model=\(mPath) recognizer=\(recognizer != nil ? "ok" : "NIL")")
+        // Step 1：启动看门狗——10s 无 emit 且 isTranscribing=true → 丢弃旧 recognizer 并重建
+        watchdogTask?.cancel()
+        watchdogTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 10_000_000_000)   // 10s
+                guard let self, self.recognizer != nil else { break }
+                let gapMs = self.lastEmitDate
+                    .map { Int(-$0.timeIntervalSinceNow * 1000) } ?? Int.max
+                if svWatchdogShouldFire(gapMs: gapMs, isTranscribing: self.isTranscribing) {
+                    self.svLog("[SV-WD] watchdog fired gap=\(gapMs)ms—escalated: rebuild recognizer")
+                    self.rebuildRecognizer()   // 丢弃旧实例（可能卡死），重建新实例
+                    self.isTranscribing = false
+                }
+            }
+        }
+    }
+
+    // Step 1：看门狗重建——旧 recognizer 可能处于 C++ 层楔死状态，直接丢弃
+    private func rebuildRecognizer() {
+        guard !cachedModelPath.isEmpty, !cachedTokensPath.isEmpty else { return }
+        let svConfig = sherpaOnnxOfflineSenseVoiceModelConfig(
+            model: cachedModelPath, useInverseTextNormalization: true)
+        let modelConfig = sherpaOnnxOfflineModelConfig(tokens: cachedTokensPath, senseVoice: svConfig)
+        var config = sherpaOnnxOfflineRecognizerConfig(
+            featConfig: sherpaOnnxFeatureConfig(sampleRate: 16000, featureDim: 80),
+            modelConfig: modelConfig)
+        recognizer = SherpaOnnxOfflineRecognizer(config: &config)   // 旧实例随引用释放
+        svLog("[SV-WD] escalated: recognizer recreated (old instance discarded, 239MB briefly double-resident)")
     }
 
     func stop() async {
-        NSLog("[SV-LOOP] stop-flush bufSamples=%d", audioBuffer.count)
+        watchdogTask?.cancel()
+        watchdogTask = nil
+        svLog("[SV-LOOP] stop-flush bufSamples=\(audioBuffer.count) isTranscribing=\(isTranscribing ? 1 : 0)")
+        // Step 1 修复一：等待会话内 decode 结束再 flush，防止并发共用同一 recognizer 实例
+        // 注：30s = 60 × 0.5s（原计划注释「最多60s」有误，实际 30s，已声明）
+        var waited = 0
+        while isTranscribing && waited < 60 {
+            try? await Task.sleep(nanoseconds: 500_000_000)   // 0.5s
+            waited += 1
+        }
+        if isTranscribing {
+            svLog("[SV-ERR] stop waited 30s, isTranscribing still true—forcing flush anyway")
+        }
         if !audioBuffer.isEmpty { await transcribeBuffer(isFinal: true) }
         recognizer = nil
         audioBuffer = []
@@ -100,8 +169,7 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         // 心跳（必改 2）：每 40 次 feed ≈ 10s，死窗期间采集链路是否还活
         feedCallCount += 1
         if feedCallCount % 40 == 0 {
-            NSLog("[SV-LOOP] heartbeat feed#%d bufSamples=%d isTranscribing=%d",
-                  feedCallCount, audioBuffer.count, isTranscribing ? 1 : 0)
+            svLog("[SV-LOOP] heartbeat feed#\(feedCallCount) bufSamples=\(audioBuffer.count) isTranscribing=\(isTranscribing ? 1 : 0)")
         }
 
         guard recognizer != nil,
@@ -124,12 +192,12 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         guard speechSampleCount >= minSpeechSamples else { return }
         // 必改 2：!isTranscribing 拆出单独 guard，让 feed-skip 可见
         guard !isTranscribing else {
-            NSLog("[SV-LOOP] feed-skip isTranscribing=1 bufSamples=%d", audioBuffer.count)
+            svLog("[SV-LOOP] feed-skip isTranscribing=1 bufSamples=\(audioBuffer.count)")
             return
         }
         if silenceSampleCount >= silenceSamplesNeeded || audioBuffer.count >= maxBufferSamples {
             let reason = audioBuffer.count >= maxBufferSamples ? "maxBuf" : "silence"
-            NSLog("[SV-LOOP] trigger reason=%@ bufSamples=%d", reason, audioBuffer.count)
+            svLog("[SV-LOOP] trigger reason=\(reason) bufSamples=\(audioBuffer.count)")
             await transcribeBuffer(isFinal: false)
         }
     }
@@ -148,15 +216,15 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         if let last = lastEmitDate {
             let gapMs = Int(enterDate.timeIntervalSince(last) * 1000)
             if gapMs >= 10000 {
-                NSLog("[SV-WD] gap=%dms 录音中无 emit（诊断日志，Step 0）", gapMs)
+                svLog("[SV-WD] gap=\(gapMs)ms 录音中无 emit（诊断日志，Step 0）")
             }
         }
-        NSLog("[SV-LOOP] enter bufSamples=%d isFinal=%d", audioBuffer.count, isFinal ? 1 : 0)
+        svLog("[SV-LOOP] enter bufSamples=\(audioBuffer.count) isFinal=\(isFinal ? 1 : 0)")
 
         isTranscribing = true
         defer {
             let exitMs = Int(Date().timeIntervalSince(enterDate) * 1000)
-            NSLog("[SV-LOOP] exit totalMs=%d", exitMs)
+            svLog("[SV-LOOP] exit totalMs=\(exitMs)")
             isTranscribing = false
         }
 
@@ -170,7 +238,7 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         // C++ 内部异常会变成 fatal error，Swift 无 catch 路径——已声明。
         // 可见性依赖 decode-start/decode-end 两条日志夹断：若 decode 挂起，
         // 只会见到 decode-start 而不见 decode-end，且 heartbeat 继续——即冻结指纹。
-        NSLog("[SV-LOOP] decode-start samples=%d", samples.count)
+        svLog("[SV-LOOP] decode-start samples=\(samples.count)")
         let decodeStart = Date()
         let result = await Task.detached(priority: .userInitiated) {
             rec.decode(samples: samples, sampleRate: 16000)
@@ -181,14 +249,12 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         let rawPreview  = String(result.text.prefix(60))
         let trimmed = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimPreview = String(trimmed.prefix(60))
-        NSLog("[SV-LOOP] decode-end ms=%d rawChars=%d trimChars=%d raw60=『%@』 trim60=『%@』",
-              decodeMs, result.text.count, trimmed.count, rawPreview, trimPreview)
+        svLog("[SV-LOOP] decode-end ms=\(decodeMs) rawChars=\(result.text.count) trimChars=\(trimmed.count) raw60=『\(rawPreview)』 trim60=『\(trimPreview)』")
 
         var text = trimmed
         guard !text.isEmpty else {
             // 必改 1：empty 分支带原文内容，明确是真空串
-            NSLog("[SV-ERR] empty-decode swallowed rawChars=%d raw60=『%@』",
-                  result.text.count, rawPreview)
+            svLog("[SV-ERR] empty-decode swallowed rawChars=\(result.text.count) raw60=『\(rawPreview)』")
             return
         }
 
@@ -214,12 +280,33 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
 
         // 必改 1：[SV-EMIT] 带文字内容 + 距上次 emit 间隔
         let gapSinceEmit = lastEmitDate.map { Int(Date().timeIntervalSince($0) * 1000) } ?? -1
-        NSLog("[SV-EMIT] final chars=%d gapMs=%d text60=『%@』",
-              text.count, gapSinceEmit, String(text.prefix(60)))
+        svLog("[SV-EMIT] final chars=\(text.count) gapMs=\(gapSinceEmit) text60=『\(String(text.prefix(60)))』")
         lastEmitDate = Date()
 
         await MainActor.run { [asr] in
             self.resultHandler?(asr)
         }
+    }
+}
+
+// MARK: - Step 1 纯函数（internal，供单测访问）
+
+/// 看门狗触发条件判断：isTranscribing=true 且距上次 emit 超过阈值
+/// thresholdMs 默认 10000（10s），测试可注入其他值
+func svWatchdogShouldFire(gapMs: Int, isTranscribing: Bool, thresholdMs: Int = 10_000) -> Bool {
+    isTranscribing && gapMs >= thresholdMs
+}
+
+/// 麦克风权限状态预检（纯函数，不直接调系统 API，便于注入测试）
+/// TCC 残余风险声明：当 responsibleProc 为无麦克风权限的终端（如未授权 Tabby）时，
+/// 预检通过（App bundle 自身有权）但 AVAudioEngine.inputNode 仍可能被 TCC 以 SIGABRT 终止。
+/// 修复四使这种情况变为「优雅 throws」而非「TCC 在引擎内部杀进程」，但不能完全消除 TCC 机制本身。
+/// 开发环境硬要求：从终端启动时须给该终端（如 Tabby）麦克风权限，或通过 open/访达启动。
+func svValidateMicStatus(_ status: AVAuthorizationStatus) throws {
+    guard status != .denied && status != .restricted else {
+        throw NSError(domain: "AudioCapture", code: 4,
+            userInfo: [NSLocalizedDescriptionKey:
+                "麦克风权限被拒绝。请在系统设置 → 隐私与安全性 → 麦克风中开启，" +
+                "或授予启动终端（如 Tabby）麦克风权限。"])
     }
 }

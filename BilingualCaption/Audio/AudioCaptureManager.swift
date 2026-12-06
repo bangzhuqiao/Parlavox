@@ -56,6 +56,9 @@ final class AudioCaptureManager: ObservableObject {
 
     func startRecording(customer: Customer? = nil) async throws {
         guard !isRecording else { return }
+        // Step 1 修复四：在任何 AVAudioEngine 访问前做权限预检，avoided TCC SIGABRT
+        // TCC 残余风险已在 svValidateMicStatus 注释中声明（build 后需 Tabby 冒烟验证）
+        try svValidateMicStatus(AVCaptureDevice.authorizationStatus(for: .audio))
         guard await requestMicrophonePermission() else {
             throw NSError(domain: "AudioCapture", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "Microphone access denied"])
