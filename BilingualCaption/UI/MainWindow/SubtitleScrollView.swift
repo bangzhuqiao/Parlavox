@@ -10,7 +10,7 @@ final class SubtitleScrollViewState: ObservableObject {
 
 struct SubtitleScrollView: View {
     let segments: [TranscriptSegment]
-    /// 声纹是否已回填（会后 true）：未回填时说话人标签来自停顿启发式，行头标注"待校准"
+    /// 声纹是否已回填（会后 true）：未回填时说话人标签来自停顿启发式，行头标注"待校正"
     var calibrated: Bool = false
     /// 空状态文案据此区分：录音中="正在聆听"，空闲=引导开始
     var isRecording: Bool = false
@@ -117,7 +117,7 @@ struct SpeechBlockRow: View {
                     .foregroundColor(channelColor)
                 // 实时标签来自停顿启发式而非声纹，如实标注；会后声纹回填后消失
                 if !calibrated, block.speaker.hasPrefix("Speaker") {
-                    Text("待校准")
+                    Text("待校正")
                         .font(.caption2)
                         .foregroundColor(.secondary)
                         .padding(.horizontal, 5)

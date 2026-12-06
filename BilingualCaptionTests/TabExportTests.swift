@@ -115,6 +115,101 @@ struct TabDisableReasonTests {
 
 // MARK: - tabSRTText 路由
 
+// MARK: - A-1: noteSegsToTranscriptSegs 时间戳
+
+private func makeSegs(_ timestamps: [Int64]) -> [NoteSegment] {
+    timestamps.map { NoteSegment(timestampMs: $0, speaker: "A", originalText: "text", translatedText: nil) }
+}
+
+@Suite("noteSegsToTranscriptSegs")
+struct NoteSegsConversionTests {
+
+    @Test("非末段 end = 下一段 start")
+    func midSegEnd() {
+        let segs = makeSegs([0, 1000, 2000])
+        let result = noteSegsToTranscriptSegs(segs)
+        #expect(result[0].absoluteEndMs == 1000)
+        #expect(result[1].absoluteEndMs == 2000)
+    }
+
+    @Test("末段 end = start + 2000")
+    func lastSegFallback() {
+        let segs = makeSegs([3000])
+        let result = noteSegsToTranscriptSegs(segs)
+        #expect(result[0].absoluteEndMs == 5000)
+    }
+
+    @Test("每条 end > start（无零时长 cue）")
+    func allEndGtStart() {
+        let segs = makeSegs([0, 500, 1200])
+        let result = noteSegsToTranscriptSegs(segs)
+        #expect(result.allSatisfy { $0.absoluteEndMs > $0.absoluteStartMs })
+    }
+}
+
+// MARK: - B-3: tabCopyText mirror
+
+@Suite("tabCopyText")
+@MainActor
+struct TabCopyTextTests {
+
+    @Test("transcript: hasTranscript=false → nil")
+    func transcriptNoContent() {
+        let m = makeMinimalMeeting()
+        #expect(tabCopyText(tab: .transcript, meeting: m, library: .shared) == nil)
+    }
+
+    @Test("corrected: hasCorrected=false → nil")
+    func correctedNil() {
+        let m = makeMinimalMeeting(hasCorrected: false)
+        #expect(tabCopyText(tab: .corrected, meeting: m, library: .shared) == nil)
+    }
+
+    @Test("note: 空手记 → nil（loadUserNote 返回空）")
+    func emptyNote() {
+        let m = makeMinimalMeeting()
+        let result = tabCopyText(tab: .note, meeting: m, library: .shared)
+        // 新会议手记为空，应返回 nil
+        #expect(result == nil || result?.isEmpty == true || result?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+    }
+
+    @Test("audio → nil（不支持复制）")
+    func audioNil() {
+        let m = makeMinimalMeeting(hasAudio: true)
+        #expect(tabCopyText(tab: .audio, meeting: m, library: .shared) == nil)
+    }
+}
+
+// MARK: - C-6: tabNeedsDot
+
+@Suite("tabNeedsDot")
+struct TabNeedsDotTests {
+
+    @Test("校正版未完成 → 需要圆点")
+    func correctedNeedsDot() {
+        let m = makeMinimalMeeting(hasCorrected: false)
+        #expect(tabNeedsDot(tab: .corrected, meeting: m) == true)
+    }
+
+    @Test("校正版已完成 → 无圆点")
+    func correctedNoDot() {
+        let m = makeMinimalMeeting(hasCorrected: true)
+        #expect(tabNeedsDot(tab: .corrected, meeting: m) == false)
+    }
+
+    @Test("总结未生成 → 需要圆点")
+    func summaryNeedsDot() {
+        let m = makeMinimalMeeting(hasSummary: false)
+        #expect(tabNeedsDot(tab: .summary, meeting: m) == true)
+    }
+
+    @Test("转写 Tab 永不显示圆点")
+    func transcriptNoDot() {
+        let m = makeMinimalMeeting()
+        #expect(tabNeedsDot(tab: .transcript, meeting: m) == false)
+    }
+}
+
 @Suite("tabSRTText")
 @MainActor
 struct TabSRTTextTests {

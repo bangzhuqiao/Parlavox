@@ -21,7 +21,7 @@ final class ASREngineManager: ObservableObject {
         didSet { UserDefaults.standard.set(currentPreset.id, forKey: SettingsKey.scenarioPresetId.rawValue) }
     }
     @Published var currentSpeaker: String = "Speaker A"
-    /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待校准"），true=真实分人
+    /// 声纹是否已回填：false=说话人标签是停顿启发式（视图标注"待校正"），true=真实分人
     @Published var speakerCalibrated = false
     @Published var whisperLoaded = false
     /// 实际加载完成、正在干活的模型 id（状态栏必须显示这个，而不是设置里的"目标"值）
@@ -53,6 +53,8 @@ final class ASREngineManager: ObservableObject {
     private var retryMeetingId: UUID?
     /// 重试回填进行中（详情页按钮据此显示进度、防重复触发）
     @Published private(set) var diarizationRetryInProgress = false
+    @Published private(set) var diarizationCompleted = false   // D-3: 完成短暂显示后清零
+    @Published private(set) var diarizationFailed = false       // D-3: 失败显示红色+重试
     /// 本次录音落盘的会议 id：声纹回填时据此更新会议 bundle 的 transcript.json
     private(set) var currentMeetingId: UUID?
 
@@ -610,7 +612,7 @@ final class ASREngineManager: ObservableObject {
 
     func applyDiarizationResult(_ speakers: [SpeakerTurn]) {
         speakerTracker.applyDiarization(speakers: speakers, in: &segments)
-        speakerCalibrated = true   // 视图摘掉"待校准"，按真实说话人重新分块
+        speakerCalibrated = true   // 视图摘掉"待校正"，按真实说话人重新分块
         log("pyannote 完成，识别到 \(Set(speakers.map(\.label)).count) 个说话人")
         if let meetingId = currentMeetingId {
             MeetingLibrary.shared.updateTranscript(meetingId: meetingId, fromASR: segments)
@@ -626,8 +628,20 @@ final class ASREngineManager: ObservableObject {
         guard !diarizationRetryInProgress else { return }
         retryMeetingId = meetingId
         diarizationRetryInProgress = true
+        diarizationCompleted = false
+        diarizationFailed = false
         expectDiarization(for: audioPath)
         SpeakerKitService.shared.diarize(audioPath: audioPath)
+        // D-3: 120s 超时防无限转圈
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 120_000_000_000)
+            await MainActor.run {
+                guard let self, self.diarizationRetryInProgress, !self.diarizationCompleted else { return }
+                self.diarizationRetryInProgress = false
+                self.diarizationFailed = true
+                self.log("回填超时（120s），请检查声纹模型或重试")
+            }
+        }
     }
 
     /// 库内会议回填：bundle 转写 → 补结束时间 → 声纹匹配 → 写回 bundle。
@@ -652,6 +666,13 @@ final class ASREngineManager: ObservableObject {
         lib.markSpeakerCalibrated(meetingId)
         lib.saveSpeakerTurns(meetingId: meetingId, turns: speakers) // ② 重试回填
         log("重试回填完成：识别到 \(Set(speakers.map(\.label)).count) 个说话人，标签已写回会议")
+        // D-3: 完成终态
+        diarizationCompleted = true
+        diarizationRetryInProgress = false
+        Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 3_000_000_000)
+            await MainActor.run { self?.diarizationCompleted = false }
+        }
     }
 
     /// 录音文件就绪后归档进当前会议 bundle，返回 bundle 内新路径。

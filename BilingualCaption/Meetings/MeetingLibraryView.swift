@@ -739,7 +739,7 @@ struct MeetingRowButton: View {
                         Image(systemName: "note.text")
                     }
                     if meeting.hasTranscript && !meeting.speakerCalibrated {
-                        Text("待校准")
+                        Text("待校正")
                             .font(.caption2)
                             .padding(.horizontal, 4).padding(.vertical, 1)
                             .background(Capsule().fill(Color.orange.opacity(0.15)))
@@ -1078,6 +1078,30 @@ struct CustomerInsightView: View {
     }
 }
 
+// MARK: - UX-5b 纯函数
+
+/// A-1: NoteSegment → TranscriptSegment，end 取下一段 start；末段兜底 +2000ms。
+/// 同时被 tabSRTText（转写+校正版）和 tabExportFile（校正版导出）两处调用（③确认）。
+func noteSegsToTranscriptSegs(_ segs: [NoteSegment]) -> [TranscriptSegment] {
+    segs.enumerated().map { i, seg in
+        let nextStart = i + 1 < segs.count ? segs[i + 1].timestampMs : Int64.min
+        let end: Int64 = nextStart > seg.timestampMs ? nextStart : seg.timestampMs + 2000
+        return TranscriptSegment(channel: .local, type: .final,
+                                 absoluteStartMs: seg.timestampMs, absoluteEndMs: end,
+                                 originalText: seg.originalText, translatedText: seg.translatedText,
+                                 speakerLabel: seg.speaker, asrEngine: "meeting")
+    }
+}
+
+/// C-6: Tab 是否需要显示灰点（有 tab 但内容未生成）
+func tabNeedsDot(tab: MeetingDetailState.Tab, meeting: Meeting) -> Bool {
+    switch tab {
+    case .corrected: return !meeting.hasCorrected
+    case .summary:   return !meeting.hasSummary
+    default:         return false
+    }
+}
+
 // MARK: - UX-5 Tab 级复制/导出纯函数（mirror 测试覆盖）
 
 /// 给定 tab 返回可复制文本（nil = 无内容或不支持复制）
@@ -1129,12 +1153,7 @@ func tabSRTText(tab: MeetingDetailState.Tab, meeting: Meeting, library: MeetingL
         segments = library.loadCorrected(meetingId: meeting.id)
     default: return nil
     }
-    return ExportManager.exportSRT(segments: segments.map {
-        TranscriptSegment(channel: .local, type: .final,
-                          absoluteStartMs: $0.timestampMs, absoluteEndMs: $0.timestampMs,
-                          originalText: $0.originalText, translatedText: $0.translatedText,
-                          speakerLabel: $0.speaker, asrEngine: "meeting")
-    })
+    return ExportManager.exportSRT(segments: noteSegsToTranscriptSegs(segments))
 }
 
 /// 禁用原因文案（nil = 可用）
@@ -1170,39 +1189,40 @@ struct MeetingDetailView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            // 可编辑标题
-            TextField("标题", text: $s.title, onCommit: commitTitle)
-                .font(.title2.bold()).textFieldStyle(.plain)
-                .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 2)
+            // C-4: 标题行 + 状态 chips（右对齐）
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                TextField("标题", text: $s.title, onCommit: commitTitle)
+                    .font(.title2.bold()).textFieldStyle(.plain)
 
-            // 元数据
-            HStack(spacing: 8) {
-                Image(systemName: "calendar").foregroundColor(.secondary)
-                Text(meeting.date.formatted(date: .abbreviated, time: .shortened))
-                if meeting.durationSeconds > 0 {
-                    Text("·")
-                    Image(systemName: "clock").foregroundColor(.secondary)
-                    Text("\(meeting.durationSeconds / 60)分\(meeting.durationSeconds % 60)秒")
-                }
-                Text("·")
-                Text(sourceLabel)
+                Spacer()
+
+                // D-1: 待校正→待校正；C-4: 状态 chips 移到标题行右侧
                 if meeting.hasTranscript && !meeting.speakerCalibrated {
-                    Text("·")
-                    Text("待校准")
+                    Text("待校正")
                         .font(.caption2)
                         .padding(.horizontal, 5).padding(.vertical, 1)
                         .background(Capsule().fill(Color.orange.opacity(0.15)))
                         .foregroundColor(.orange)
                         .help("说话人标签来自停顿启发式；声纹回填后自动转为真实分人")
-                    // 有音频：可重试声纹回填
                     if meeting.hasAudio {
                         if asrManager.diarizationRetryInProgress {
                             ProgressView().controlSize(.small).scaleEffect(0.7)
-                            Text("回填中…")
+                            if asrManager.diarizationFailed {
+                                Text("回填失败").font(.caption2).foregroundColor(.orange)
+                                Button("重试") {
+                                    if let path = library.audioPathForDiarizationRetry(meetingId: meeting.id) {
+                                        asrManager.retryDiarization(forMeeting: meeting.id, audioPath: path)
+                                    }
+                                }.font(.caption2).buttonStyle(.bordered).controlSize(.mini)
+                            } else if asrManager.diarizationCompleted {
+                                Text("✓ 回填完成").font(.caption2).foregroundColor(.green)
+                            } else {
+                                Text("回填中…").font(.caption2)
+                            }
                         } else {
                             Button("重试回填") {
                                 guard SpeakerKitService.shared.isReady else {
-                                    SpeakerKitService.shared.prepare()   // 顺手触发预热
+                                    SpeakerKitService.shared.prepare()
                                     s.showSpeakerKitNotReady = true
                                     return
                                 }
@@ -1214,26 +1234,47 @@ struct MeetingDetailView: View {
                             .help("重新运行声纹分离，更新说话人标签")
                         }
                     } else {
-                        // 无音频（文件转写等）：无回填路径，提供手动消除
                         Button("不再提示") { library.dismissCalibrationBadge(meetingId: meeting.id) }
                             .font(.caption2).buttonStyle(.bordered).controlSize(.mini)
                             .help("此会议无音频，无法运行声纹回填，手动消除提示")
                     }
                 }
                 if meeting.isDeleted {
-                    Text("·")
                     Image(systemName: "trash").foregroundColor(.red).font(.caption2)
                     Text("已删除").font(.caption2).foregroundColor(.red)
                 }
+            }
+            .padding(.horizontal, 20).padding(.top, 16).padding(.bottom, 2)
+
+            // C-4: 元数据行仅静态信息（无状态混排）
+            HStack(spacing: 8) {
+                Image(systemName: "calendar").foregroundColor(.secondary)
+                Text(meeting.date.formatted(date: .abbreviated, time: .shortened))
+                if meeting.durationSeconds > 0 {
+                    Text("·")
+                    Image(systemName: "clock").foregroundColor(.secondary)
+                    Text("\(meeting.durationSeconds / 60)分\(meeting.durationSeconds % 60)秒")
+                }
+                Text("·")
+                Text(sourceLabel)
             }
             .font(.caption2).foregroundColor(.secondary)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 20).padding(.bottom, 10)
 
-            HStack(spacing: 12) {
+            // C-6: Tab 行（含灰点状态标记）+ C-2 拆分复制/导出 + C-7 视觉收尾
+            HStack(spacing: 8) {
+                // C-6: 自定义 Tab picker 加灰点
                 Picker("", selection: $s.activeTab) {
                     ForEach(MeetingDetailState.Tab.allCases, id: \.self) { tab in
-                        Text(tab.rawValue).tag(tab)
+                        HStack(spacing: 3) {
+                            Text(tab.rawValue)
+                            if tabNeedsDot(tab: tab, meeting: meeting) {
+                                Image(systemName: "circle.fill")
+                                    .font(.system(size: 5))
+                                    .foregroundColor(.secondary.opacity(0.6))
+                            }
+                        }.tag(tab)
                     }
                 }
                 .pickerStyle(.segmented)
@@ -1241,8 +1282,45 @@ struct MeetingDetailView: View {
 
                 Spacer()
 
-                // 逐段/按发言人：转写 + 校正版均有效（UX-5 顺手治理：不再只限转写 tab）
-                if s.activeTab == .transcript || s.activeTab == .corrected {
+                // C-2: 复制图标按钮（独立，不含导出项）
+                Button {
+                    if let text = tabCopyText(tab: s.activeTab, meeting: meeting, library: library) {
+                        NSPasteboard.general.clearContents()
+                        NSPasteboard.general.setString(text, forType: .string)
+                        s.copied = true
+                        Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
+                    }
+                } label: {
+                    Image(systemName: s.copied ? "checkmark.circle.fill" : "doc.on.doc")
+                        .foregroundColor(s.copied ? .green : nil)
+                }
+                .buttonStyle(.plain)
+                .disabled(tabCopyText(tab: s.activeTab, meeting: meeting, library: library) == nil && s.activeTab != .audio)
+                .help("复制当前标签页 ⌘⇧C")
+                .background(
+                    Button("") {
+                        if let text = tabCopyText(tab: s.activeTab, meeting: meeting, library: library) {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(text, forType: .string)
+                            s.copied = true
+                            Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
+                        }
+                    }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .opacity(0)
+                )
+
+                // C-2: 导出 Menu（⌘E 退化为快速 .md 导出；SwiftUI Menu 无 isPresented，声明退化方案）
+                tabExportOnlyMenu
+            }
+            .padding(.horizontal, 20).padding(.bottom, 10)
+
+            Divider()
+
+            // C-1: 视图模式下沉到内容区顶部（仅转写/校正版，不占 Tab 行）
+            if s.activeTab == .transcript || s.activeTab == .corrected {
+                HStack {
+                    Text("视图").font(.caption2).foregroundColor(.secondary)
                     Picker("", selection: $s.transcriptViewMode) {
                         ForEach(MeetingDetailState.TranscriptViewMode.allCases, id: \.self) {
                             Text($0.rawValue).tag($0)
@@ -1252,14 +1330,11 @@ struct MeetingDetailView: View {
                     .controlSize(.small)
                     .frame(width: 140)
                     .help("「逐段」原始分段；「按发言人」连续同一说话人合并显示（不改数据）")
+                    Spacer()
                 }
-
-                // 复制/导出：跟随激活 tab（UX-5）
-                tabExportMenu
+                .padding(.horizontal, 20).padding(.vertical, 6)
+                Divider()
             }
-            .padding(.horizontal, 20).padding(.bottom, 10)
-
-            Divider()
 
             switch s.activeTab {
             case .transcript:
@@ -1268,7 +1343,7 @@ struct MeetingDetailView: View {
                                            jumpToIndex: s.pendingJumpIndex,
                                            jumpNonce: s.jumpNonce,
                                            onJumpHandled: { s.pendingJumpIndex = nil })
-                    // 回填成功后校准标志翻转 → 重建编辑器，从磁盘加载新说话人标签
+                    // 回填成功后校正标志翻转 → 重建编辑器
                     .id(meeting.speakerCalibrated)
             case .corrected:
                 MeetingCorrectedView(meeting: meeting, library: library,
@@ -1286,25 +1361,27 @@ struct MeetingDetailView: View {
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 // 复制/导出已迁至选项卡行右侧（UX-5），此处只保留会议级操作
-                if !library.folders.isEmpty {
-                    Menu {
-                        Button("未分类") { library.moveMeeting(meeting.id, toFolder: nil) }
-                        Divider()
-                        ForEach(library.folders.filter { $0.id != meeting.folderId }) { folder in
-                            Button(folder.name) { library.moveMeeting(meeting.id, toFolder: folder.id) }
-                        }
-                    } label: { Label("移动到", systemImage: "folder") }
-                }
-
-                if !customerLibrary.customers.isEmpty {
-                    Menu {
-                        Button("无关联") { library.assignCustomer(meeting.id, to: nil) }
-                        Divider()
-                        ForEach(customerLibrary.customers.filter { $0.id != meeting.customerId }) { c in
-                            Button(c.name) { library.assignCustomer(meeting.id, to: c.id) }
-                        }
-                    } label: { Label("关联客户", systemImage: "person") }
-                }
+                // C-3: 会议级操作收进 ⋯ 菜单（带文字，消除谜之图标）；位置保留 toolbar（macOS 惯例，通报声明偏差）
+                Menu {
+                    if !library.folders.isEmpty {
+                        Menu {
+                            Button("移动到「未分类」") { library.moveMeeting(meeting.id, toFolder: nil) }
+                            Divider()
+                            ForEach(library.folders.filter { $0.id != meeting.folderId }) { folder in
+                                Button("移动到「\(folder.name)」") { library.moveMeeting(meeting.id, toFolder: folder.id) }
+                            }
+                        } label: { Label("移动到文件夹", systemImage: "folder") }
+                    }
+                    if !customerLibrary.customers.isEmpty {
+                        Menu {
+                            Button("解除关联") { library.assignCustomer(meeting.id, to: nil) }
+                            Divider()
+                            ForEach(customerLibrary.customers.filter { $0.id != meeting.customerId }) { c in
+                                Button("关联「\(c.name)」") { library.assignCustomer(meeting.id, to: c.id) }
+                            }
+                        } label: { Label("关联客户", systemImage: "person") }
+                    }
+                } label: { Label("更多操作", systemImage: "ellipsis.circle") }
 
             }
         }
@@ -1331,31 +1408,14 @@ struct MeetingDetailView: View {
 
     /// 消费搜索跳转意图：切 Tab + 记录目标段 + 代次自增（同段重复点击也能再触发），最后回调置 nil。
     /// 跳转一律落到「逐段」模式：滚动锚点与原始段索引一致，「按发言人」合并视图下索引空间不同。
-    // MARK: - UX-5 Tab 级复制/导出 Menu
+    // MARK: - UX-5b Tab 级导出 Menu（C-2 拆分：复制独立按钮，此处只含导出项）
 
-    @ViewBuilder private var tabExportMenu: some View {
+    @ViewBuilder private var tabExportOnlyMenu: some View {
         let copyText = tabCopyText(tab: s.activeTab, meeting: meeting, library: library)
-        let srtText  = tabSRTText(tab: s.activeTab, meeting: meeting, library: library)
         let reason   = tabDisableReason(tab: s.activeTab, meeting: meeting)
 
+        // C-5: .menuStyle(.borderlessButton) 消除蓝色 chevron 视觉事故
         Menu {
-            // ── 复制 ──────────────────────────────
-            if s.activeTab != .audio {
-                if let text = copyText {
-                    Button("复制\(s.activeTab.rawValue)") {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(text, forType: .string)
-                        s.copied = true
-                        Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
-                    }
-                } else {
-                    Button("复制\(s.activeTab.rawValue)（\(reason ?? "无内容")）") {}
-                        .disabled(true)
-                }
-                Divider()
-            }
-
-            // ── 导出 ──────────────────────────────
             switch s.activeTab {
             case .transcript, .corrected:
                 if copyText != nil {
@@ -1384,22 +1444,15 @@ struct MeetingDetailView: View {
                 if let r = reason { Button("（\(r)）") {}.disabled(true) }
             }
         } label: {
-            Label(s.copied ? "已复制 ✓" : "导出",
-                  systemImage: s.copied ? "checkmark.circle.fill" : "square.and.arrow.up")
-                .foregroundColor(s.copied ? .green : nil)
+            Label("导出", systemImage: "square.and.arrow.up")
         }
-        // ⌘⇧C: 复制当前 tab（TextEditor 有焦点时，系统会优先处理 ⌘C，⌘⇧C 非标准文本快捷键不劫持）
+        .menuStyle(.borderlessButton)   // C-5: 消除蓝色 chevron
+        .fixedSize()
+        // B-2: ⌘E 退化方案（SwiftUI Menu 无 isPresented；⌘E = 快速 .md/srt 导出；通报声明）
         .background(
-            Button("") {
-                if let text = tabCopyText(tab: s.activeTab, meeting: meeting, library: library) {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(text, forType: .string)
-                    s.copied = true
-                    Task { try? await Task.sleep(nanoseconds: 1_500_000_000); s.copied = false }
-                }
-            }
-            .keyboardShortcut("c", modifiers: [.command, .shift])
-            .opacity(0)
+            Button("") { tabExportFile(format: .markdown) }
+                .keyboardShortcut("e", modifiers: [.command])
+                .opacity(0)
         )
     }
 
@@ -1408,12 +1461,8 @@ struct MeetingDetailView: View {
         case .transcript:
             library.exportMeeting(meeting, format: format)
         case .corrected:
-            let segs = library.loadCorrected(meetingId: meeting.id).map {
-                TranscriptSegment(channel: .local, type: .final,
-                                  absoluteStartMs: $0.timestampMs, absoluteEndMs: $0.timestampMs,
-                                  originalText: $0.originalText, translatedText: $0.translatedText,
-                                  speakerLabel: $0.speaker, asrEngine: "corrected")
-            }
+            // A-1: 使用 noteSegsToTranscriptSegs，end 取下一段 start（③两处接线确认）
+            let segs = noteSegsToTranscriptSegs(library.loadCorrected(meetingId: meeting.id))
             let content: String
             switch format {
             case .markdown: content = tabCopyText(tab: .corrected, meeting: meeting, library: library) ?? ""
