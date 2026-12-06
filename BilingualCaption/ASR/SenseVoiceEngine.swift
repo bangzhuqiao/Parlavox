@@ -136,6 +136,7 @@ final class SenseVoiceEngine: ASREngine, @unchecked Sendable {
         }.value
 
         var text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        NSLog("[SV-C8] decode raw=『%@』 trimmed=『%@』 len=%d", result.text, text, text.count)  // C-8 探针，确认后 revert
         guard !text.isEmpty else { return }
 
         // mergeOverlap 去重（P0-A.3 标点容错版）
